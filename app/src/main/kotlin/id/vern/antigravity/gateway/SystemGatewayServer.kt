@@ -18,6 +18,7 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class SystemGatewayServer(
@@ -79,10 +80,14 @@ class SystemGatewayServer(
                 val rawPath = parts.getOrNull(1) ?: "/"
 
                 var contentLength = 0
+                var gatewayToken: String? = null
                 var headerLine = reader.readLine()
                 while (!headerLine.isNullOrEmpty()) {
                     if (headerLine.startsWith("Content-Length:", ignoreCase = true)) {
                         contentLength = headerLine.substringAfter(":").trim().toIntOrNull() ?: 0
+                    }
+                    if (headerLine.startsWith("X-Gateway-Token:", ignoreCase = true)) {
+                        gatewayToken = headerLine.substringAfter(":").trim()
                     }
                     headerLine = reader.readLine()
                 }
@@ -97,6 +102,23 @@ class SystemGatewayServer(
                     }
                     String(buffer, 0, read)
                 } else ""
+
+                val expectedToken = GatewayTokenStore.getToken(context)
+                val providedTokenBytes = (gatewayToken ?: "").toByteArray(Charsets.UTF_8)
+                val expectedTokenBytes = expectedToken.toByteArray(Charsets.UTF_8)
+                if (gatewayToken.isNullOrEmpty() || !MessageDigest.isEqual(providedTokenBytes, expectedTokenBytes)) {
+                    val errorBytes = """{"ok":false,"error":"unauthorized: missing or invalid X-Gateway-Token header"}""".toByteArray(Charsets.UTF_8)
+                    val out = client.getOutputStream()
+                    val header = "HTTP/1.1 401 Unauthorized\r\n" +
+                            "Content-Type: application/json; charset=utf-8\r\n" +
+                            "Content-Length: ${errorBytes.size}\r\n" +
+                            "Connection: close\r\n" +
+                            "\r\n"
+                    out.write(header.toByteArray(Charsets.UTF_8))
+                    out.write(errorBytes)
+                    out.flush()
+                    return
+                }
 
                 val responseJson = dispatch(rawPath, body)
                 val responseBytes = responseJson.toString().toByteArray(Charsets.UTF_8)
