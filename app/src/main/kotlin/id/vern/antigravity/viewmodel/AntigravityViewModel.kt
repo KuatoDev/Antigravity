@@ -512,6 +512,7 @@ class AntigravityViewModel : ViewModel() {
         if (cachedModels.isNotEmpty()) {
             reconcileSelectionWithCatalog(prefs, cachedModels)
         }
+        CliSettingsService.syncSelectedModel(context)
         CloudCodeQuotaService.restartLocalLanguageServer(context)
         restartCoreService(context)
         refreshCliModels(context, force = true)
@@ -657,8 +658,12 @@ class AntigravityViewModel : ViewModel() {
         loadConversationHistory(context)
     }
 
-    fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) =
+    fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) {
         settingsPreferencesDelegate.setModel(context, model, budget, cliId, mutableUserQuotaSummary.value, ::addLog)
+        if (AuthModeStore.isGeminiKeyMode(context)) {
+            CliSettingsService.syncSelectedModel(context)
+        }
+    }
 
     fun setThinkingBudget(context: Context, budget: String) =
         settingsPreferencesDelegate.setThinkingBudget(context, budget)
