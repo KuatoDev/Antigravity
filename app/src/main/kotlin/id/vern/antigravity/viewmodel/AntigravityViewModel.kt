@@ -47,6 +47,8 @@ import id.vern.antigravity.data.mergeDynamicSlashActions
 import id.vern.antigravity.service.AgentCompletionNotification
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
+import id.vern.antigravity.service.CliSettingsService
+import id.vern.antigravity.service.GeminiApiModelsService
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.ConversationTitleGenerator
 import id.vern.antigravity.service.PermissionConfigService
@@ -63,6 +65,8 @@ import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.install.CoreUpdateManager
 import id.vern.antigravity.install.CoreUpdateInfo
+import id.vern.antigravity.oauth.AuthMode
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.oauth.AccountManager
 import id.vern.antigravity.oauth.StoredAccount
@@ -178,6 +182,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_SELECTED_MODEL_CLI_ID = "ag_selected_model_cli_id"
         const val KEY_CLI_MODELS_JSON = "ag_cli_models_json"
         const val KEY_CLI_MODELS_FETCHED_AT = "ag_cli_models_fetched_at"
+        const val KEY_GEMINI_MODELS_JSON = "gemini_api_models_json"
+        const val KEY_GEMINI_MODELS_FETCHED_AT = "gemini_api_models_fetched_at"
         const val KEY_CLI_SLASH_COMMANDS = "ag_cli_slash_commands"
         const val KEY_CLI_SLASH_VERSION = "ag_cli_slash_version"
         const val KEY_CLI_SLASH_FETCHED_AT = "ag_cli_slash_fetched_at"
@@ -441,6 +447,23 @@ class AntigravityViewModel : ViewModel() {
     fun refreshCliModels(context: Context, force: Boolean = false) {
         viewModelScope.launch {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (AuthModeStore.isGeminiKeyMode(context)) {
+                val lastGeminiFetch = prefs.getLong(KEY_GEMINI_MODELS_FETCHED_AT, 0L)
+                if (!force && System.currentTimeMillis() - lastGeminiFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
+                val geminiResult = GeminiApiModelsService.fetchModels(context)
+                if (geminiResult.models.isNotEmpty()) {
+                    mutableCliModels.value = geminiResult.models
+                    prefs.edit()
+                        .putString(KEY_GEMINI_MODELS_JSON, AgyModelsService.encodeCliModels(geminiResult.models))
+                        .putLong(KEY_GEMINI_MODELS_FETCHED_AT, System.currentTimeMillis())
+                        .apply()
+                    reconcileSelectionWithCatalog(prefs, geminiResult.models)
+                    CliSettingsService.writeCustomModels(context, geminiResult.models)
+                } else {
+                    addLog("Models", "Gemini API model fetch failed: ${geminiResult.error ?: "empty model list"}" + (geminiResult.detail?.let { " — $it" } ?: ""))
+                }
+                return@launch
+            }
             val lastFetch = prefs.getLong(KEY_CLI_MODELS_FETCHED_AT, 0L)
             if (!force && System.currentTimeMillis() - lastFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
             val result = AgyModelsService.fetchCliModels(context, force = force)
@@ -472,6 +495,33 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    fun setAuthMode(context: Context, mode: AuthMode) {
+        AuthModeStore.setMode(context, mode)
+        CliSettingsService.applyAuthMode(context)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cacheKey = if (mode == AuthMode.GEMINI_KEY) KEY_GEMINI_MODELS_JSON else KEY_CLI_MODELS_JSON
+        val cachedJson = prefs.getString(cacheKey, null)
+        val cachedModels = if (!cachedJson.isNullOrBlank()) {
+            AgyModelsService.decodeCliModels(cachedJson)
+        } else {
+            emptyList()
+        }
+        mutableCliModels.value = cachedModels
+        if (cachedModels.isNotEmpty()) {
+            reconcileSelectionWithCatalog(prefs, cachedModels)
+        }
+        CloudCodeQuotaService.restartLocalLanguageServer(context)
+        restartCoreService(context)
+        refreshCliModels(context, force = true)
+    }
+
+    fun onGeminiApiKeyChanged(context: Context) {
+        if (!AuthModeStore.isGeminiKeyMode(context)) return
+        CliSettingsService.applyAuthMode(context)
+        restartCoreService(context)
+        refreshCliModels(context, force = true)
     }
 
     private fun adoptCliCatalog(context: Context, models: List<CliModel>) {
@@ -588,6 +638,15 @@ class AntigravityViewModel : ViewModel() {
             onCliModelsDecoded = { mutableCliModels.value = it },
             onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
         )
+        if (AuthModeStore.isGeminiKeyMode(context)) {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val geminiJson = prefs.getString(KEY_GEMINI_MODELS_JSON, null)
+            mutableCliModels.value = if (!geminiJson.isNullOrBlank()) {
+                AgyModelsService.decodeCliModels(geminiJson)
+            } else {
+                emptyList()
+            }
+        }
         refreshAuthState(context)
         refreshPermissions(context)
         refreshRules(context)
@@ -1686,7 +1745,7 @@ class AntigravityViewModel : ViewModel() {
 
         val isShellCommand = content.startsWith("!") || content.startsWith("$ ")
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
-        if (!isShellCommand && !OAuthManager.hasToken(context)) {
+        if (!isShellCommand && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
             authDelegate.showGoogleSignInDialog()
             val assistantMsg = ChatMessage(
                 id = UUID.randomUUID().toString(),
