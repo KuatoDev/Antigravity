@@ -2484,7 +2484,7 @@ class AntigravityViewModel : ViewModel() {
                             EngineExecutor.executeAgyAcpTurn(
                                 context = context,
                                 prompt = currentPrompt,
-                                cliModelId = cliId.ifBlank { selectedModel.value.ifBlank { null } },
+                                cliModelId = cliId.ifBlank { null },
                                 thinkingEffort = thinkingBudget.value,
                                 sessionToResume = sessionToResume,
                                 workingDir = validWsDir,
