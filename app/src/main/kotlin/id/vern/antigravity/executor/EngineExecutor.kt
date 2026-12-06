@@ -2,6 +2,7 @@ package id.vern.antigravity.executor
 
 import android.content.Context
 import android.system.Os
+import id.vern.antigravity.gateway.GatewayTokenStore
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.OAuthManager
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +140,7 @@ object EngineExecutor {
             env["AGY_APPLICATION_ID"] = context.packageName
             env["APPLICATION_ID"] = context.packageName
             env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+            env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
 
             val process = pb.start()
 
@@ -339,6 +341,7 @@ object EngineExecutor {
                 env["AGY_APPLICATION_ID"] = context.packageName
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+                env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
 
                 streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
@@ -393,6 +396,7 @@ object EngineExecutor {
                 env["AGY_APPLICATION_ID"] = context.packageName
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+                env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
                 streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
                 onOutputLine("Engine wrapper execution failed: ${e.message}", true)
@@ -546,6 +550,8 @@ object EngineExecutor {
             }
         }
 
+        // (a) Verified matching: candidates may only come from the session's
+        // availableModels list. Nothing is fabricated here.
         val candidates = linkedSetOf<String>()
         if (availableIds.isNotEmpty()) {
             // 1. Base + requested effort (prioritize user-selected reasoning effort)
@@ -565,16 +571,38 @@ object EngineExecutor {
             }
         }
 
-        // Also add direct candidates when session/resume doesn't return availableModels list
-        if (strippedTiered != raw.lowercase()) {
-            candidates.add("$baseWithoutEffort-$effortLower")
+        // (b) Last-resort fallback, isolated in resolveAcpModelFallback below
+        // so its semantics can be swapped without touching (a).
+        if (availableIds.isEmpty()) {
+            return resolveAcpModelFallback(raw)
         }
-        candidates.add(raw)
-        candidates.add("$baseWithoutEffort-$effortLower")
-        candidates.add("$baseWithoutEffort-high")
-        candidates.add("$baseWithoutEffort-medium")
-        candidates.add(baseWithoutEffort)
 
+        return candidates.filter { it.isNotBlank() }
+    }
+
+    // === ACP MODEL FALLBACK (isolated point) ===
+    // Single place that decides the candidate list when the session returned
+    // no availableModels to match against. Semantics verified against the
+    // agy CLI itself (see the note inside the function): the exact requested
+    // ID first, then its base ID, which the CLI resolves on its own. A blank
+    // ID yields an empty list, and the caller then stops with an error
+    // instead of prompting.
+    private fun resolveAcpModelFallback(requestedModelId: String): List<String> {
+        val raw = requestedModelId.trim()
+        if (raw.isEmpty()) return emptyList()
+        val candidates = linkedSetOf(raw)
+        // Verified against agy CLI 1.5.25 (6 Dec 2026): session/set_model
+        // accepts a base model ID with no effort suffix and resolves it to
+        // the session's current variant itself, while IDs that are not in
+        // the catalog are rejected as "Unknown model ID". So the only
+        // fallback besides the exact requested ID is the base ID with a
+        // trailing effort suffix stripped; never construct suffixed IDs.
+        for (effort in listOf("-xhigh", "-medium", "-high", "-low", "-max")) {
+            if (raw.lowercase().endsWith(effort)) {
+                candidates.add(raw.dropLast(effort.length))
+                break
+            }
+        }
         return candidates.filter { it.isNotBlank() }
     }
 
@@ -720,6 +748,7 @@ object EngineExecutor {
         env["AGY_APPLICATION_ID"] = context.packageName
         env["APPLICATION_ID"] = context.packageName
         env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+        env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
 
         val process = try {
             pb.start()
@@ -950,6 +979,10 @@ object EngineExecutor {
             if (!cliModelId.isNullOrBlank()) {
                 val sessionResult = sessionResp.optJSONObject("result")
                 val candidates = resolveAcpModelCandidates(cliModelId, thinkingEffort, sessionResult)
+                if (candidates.isEmpty()) {
+                    onOutputLine("No verified ACP model candidate matches the selected model: $cliModelId", true)
+                    return@withContext 1
+                }
                 for (candidate in candidates) {
                     sendRpc(nextId, "session/set_model", JSONObject().apply {
                         put("sessionId", activeSessionId)
@@ -1251,6 +1284,7 @@ object EngineExecutor {
         env["AGY_APPLICATION_ID"] = context.packageName
         env["APPLICATION_ID"] = context.packageName
         env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
+        env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
 
         val process = try {
             pb.start()
@@ -1321,8 +1355,8 @@ object EngineExecutor {
     ): String? {
         val timeoutSec = ((timeoutMs / 1000L).coerceAtLeast(5L)).toString() + "s"
         val args = mutableListOf(
-            "--print",
             "--output-format", "text",
+            "--print",
             "--disable-slash-commands",
             "--print-timeout", timeoutSec,
             "--effort", "low"
