@@ -797,6 +797,25 @@ class AntigravityViewModel : ViewModel() {
             onWorkspaceChange = { setWorkspacePath(context, it) },
             onMessagesLoaded = { mutableChatMessages.value = it }
         )
+
+    override fun onCleared() {
+        super.onCleared()
+        try {
+            val appContext = AntigravityApp.instance
+            val activeId = activeConversationId.value
+            val convIds = (conversationLiveMessages.keys + listOfNotNull(activeId)).distinct()
+            for (convId in convIds) {
+                var messages = conversationLiveMessages[convId]
+                if (messages == null && convId == activeId) {
+                    messages = mutableChatMessages.value
+                }
+                if (!messages.isNullOrEmpty()) {
+                    ConversationPersistence.saveMessagesForConversation(appContext, convId, messages)
+                }
+            }
+        } catch (e: Exception) {}
+    }
+
     fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) {
         activeConversationId.value?.let { prevId ->
             if (mutableChatMessages.value.isNotEmpty()) {
@@ -1871,6 +1890,17 @@ class AntigravityViewModel : ViewModel() {
 
                     var activeCliConvId: String? = priorCliSession
                     var lastStreamUpdateMs = 0L
+                    var lastStreamPersistMs = 0L
+                    val persistStreamSnapshot = {
+                        val persistNow = System.currentTimeMillis()
+                        if (persistNow - lastStreamPersistMs > 2000L) {
+                            lastStreamPersistMs = persistNow
+                            val snapshot = conversationLiveMessages[convId]
+                            if (!snapshot.isNullOrEmpty()) {
+                                saveMessagesForConversation(context, convId, snapshot)
+                            }
+                        }
+                    }
                     var lastStepUpdateMs = 0L
                     val activeNotificationSteps = linkedMapOf<String, String>()
                     var lastTranscriptPollMs = 0L
@@ -2241,6 +2271,7 @@ class AntigravityViewModel : ViewModel() {
                                                             } else msg
                                                         }
                                                     }
+                                                    persistStreamSnapshot()
                                                 }
                                             } else if (stepType == "thought" || stepType == "reasoning") {
                                                 val rawText = stepUpdate.optString("text", "")
@@ -2331,6 +2362,7 @@ class AntigravityViewModel : ViewModel() {
                                                                 } else msg
                                                             }
                                                         }
+                                                        persistStreamSnapshot()
                                                     }
                                                 }
                                             }
@@ -2375,6 +2407,7 @@ class AntigravityViewModel : ViewModel() {
                                             } else msg
                                         }
                                     }
+                                    persistStreamSnapshot()
                                 }
                             }
                         } else if (trimmed.isNotEmpty()) {
@@ -2392,6 +2425,7 @@ class AntigravityViewModel : ViewModel() {
                                             } else msg
                                         }
                                     }
+                                    persistStreamSnapshot()
                                 }
                             }
                         }

@@ -133,7 +133,18 @@ object ConversationPersistence {
                 }
                 array.put(obj)
             }
-            file.writeText(array.toString())
+            val payload = array.toString()
+            val tmpFile = File(convDir, "$conversationId.json.tmp")
+            val renamed = try {
+                tmpFile.writeText(payload)
+                tmpFile.renameTo(file)
+            } catch (e: Exception) {
+                false
+            }
+            if (!renamed) {
+                file.writeText(payload)
+                try { tmpFile.delete() } catch (e: Exception) {}
+            }
         } catch (e: Exception) {
             Log.w("ConversationPersistence", "Failed saving messages for conversation $conversationId: ${e.message}")
         }

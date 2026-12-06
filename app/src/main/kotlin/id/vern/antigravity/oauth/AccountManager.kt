@@ -137,8 +137,6 @@ object AccountManager {
             root.put("accounts", arr)
             file.parentFile?.mkdirs()
             file.writeText(root.toString(2), Charsets.UTF_8)
-            file.setReadable(true, false)
-            file.setWritable(true, false)
         } catch (e: Exception) {
             AppLogger.e("AccountManager", "Failed to persist accounts: ${e.message}")
         }

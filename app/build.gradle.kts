@@ -34,6 +34,7 @@ android {
 
         buildConfigField("int", "GATEWAY_PORT", "45161")
         buildConfigField("int", "CORE_PORT", "45158")
+        buildConfigField("String", "OAUTH_CLIENT_SECRET", "\"${System.getenv("AGY_OAUTH_CLIENT_SECRET") ?: ""}\"")
     }
 
     compileOptions {

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import id.vern.antigravity.BuildConfig
 import id.vern.antigravity.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,7 +38,6 @@ object OAuthManager {
     const val KEY_USER_EMAIL = "ag_user_email"
 
     const val CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-    const val CLIENT_SECRET = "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"
     const val SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode"
     const val TOKEN_DIR = ".gemini"
     const val CLI_TOKEN_FILE_NAME = "antigravity-oauth-token"
@@ -177,8 +177,6 @@ migrations:  {
                             if (needsUpdate) {
                                 target.parentFile?.mkdirs()
                                 target.writeText(content, Charsets.UTF_8)
-                                target.setReadable(true, false)
-                                target.setWritable(true, false)
                             }
                         } catch (e: Exception) {}
                     }
@@ -198,17 +196,14 @@ migrations:  {
                 val jetskiState = File(dir, "jetski_state.pbtxt")
                 if (!jetskiState.exists() || jetskiState.length() == 0L) {
                     jetskiState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
-                    jetskiState.setReadable(true, false)
                 }
                 val agyState = File(dir, "antigravity_state.pbtxt")
                 if (!agyState.exists() || agyState.length() == 0L) {
                     agyState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
-                    agyState.setReadable(true, false)
                 }
                 val idFile = File(dir, "installation_id")
                 if (!idFile.exists() || idFile.length() == 0L) {
                     idFile.writeText(INSTALLATION_ID, Charsets.UTF_8)
-                    idFile.setReadable(true, false)
                 }
             } catch (e: Exception) {}
         }
@@ -254,7 +249,7 @@ migrations:  {
             conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
 
             val postData = "client_id=" + URLEncoder.encode(CLIENT_ID, "UTF-8") +
-                    "&client_secret=" + URLEncoder.encode(CLIENT_SECRET, "UTF-8") +
+                    "&client_secret=" + URLEncoder.encode(BuildConfig.OAUTH_CLIENT_SECRET, "UTF-8") +
                     "&refresh_token=" + URLEncoder.encode(refreshToken, "UTF-8") +
                     "&grant_type=refresh_token"
 
@@ -424,7 +419,6 @@ migrations:  {
                     }
                     if (changed) {
                         target.writeText(json.toString(2), Charsets.UTF_8)
-                        target.setReadable(true, false)
                     }
                 } catch (e: Exception) {}
             }
@@ -506,8 +500,6 @@ migrations:  {
             try {
                 target.parentFile?.mkdirs()
                 target.writeText(tokenJson, Charsets.UTF_8)
-                target.setReadable(true, false)
-                target.setWritable(true, false)
             } catch (e: Exception) {}
         }
         syncCompanionStateFiles(context)
@@ -541,8 +533,6 @@ migrations:  {
             try {
                 target.parentFile?.mkdirs()
                 target.writeText(finalJsonStr, Charsets.UTF_8)
-                target.setReadable(true, false)
-                target.setWritable(true, false)
             } catch (e: Exception) {}
         }
         syncCompanionStateFiles(context)
@@ -897,7 +887,7 @@ migrations:  {
 
             val bodySb = StringBuilder()
             bodySb.append("client_id=").append(URLEncoder.encode(CLIENT_ID, "UTF-8"))
-            bodySb.append("&client_secret=").append(URLEncoder.encode(CLIENT_SECRET, "UTF-8"))
+            bodySb.append("&client_secret=").append(URLEncoder.encode(BuildConfig.OAUTH_CLIENT_SECRET, "UTF-8"))
             bodySb.append("&code=").append(URLEncoder.encode(code, "UTF-8"))
             bodySb.append("&grant_type=authorization_code")
             bodySb.append("&redirect_uri=").append(URLEncoder.encode(redirectUri, "UTF-8"))
