@@ -12,7 +12,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.net.URL
 
 class CustomizationCatalogueDelegate {
     private val mutableInstalledSkills = MutableStateFlow<List<CustomizationItem>>(emptyList())
@@ -596,84 +595,6 @@ class CustomizationCatalogueDelegate {
                     val rulesDir = File(pluginDir, "rules").apply { mkdirs() }
 
                     when (pluginId.lowercase()) {
-                        "rtk" -> {
-                            onLog("Plugin", "Initializing RTK (Rust Token Killer)...", false)
-                            val usrBinRtk = File(context.filesDir, "usr/bin/rtk")
-                            val prefixRtk = File(context.filesDir, "home/usr/bin/rtk")
-                            val runtimeRtk = File(context.filesDir, "runtime/bin/rtk")
-
-                            if (runtimeRtk.exists() && !usrBinRtk.exists()) {
-                                try {
-                                    runtimeRtk.copyTo(usrBinRtk, overwrite = true)
-                                    usrBinRtk.setExecutable(true, false)
-                                } catch (_: Exception) {}
-                            }
-                            if (!usrBinRtk.exists()) {
-                                try {
-                                    onLog("Plugin", "Downloading RTK binary from release payload...", false)
-                                    val rtkUrl = URL("https://github.com/KuatoDev/antigravity-bootstrap/releases/download/core-v1/rtk")
-                                    usrBinRtk.parentFile?.mkdirs()
-                                    rtkUrl.openStream().use { input ->
-                                        usrBinRtk.outputStream().use { output ->
-                                            input.copyTo(output)
-                                        }
-                                    }
-                                    usrBinRtk.setExecutable(true, false)
-                                    onLog("Plugin", "RTK binary downloaded successfully.", false)
-                                } catch (e: Exception) {
-                                    onLog("Plugin", "Failed to download RTK: ${e.message}", true)
-                                }
-                            }
-                            if (usrBinRtk.exists()) {
-                                usrBinRtk.setExecutable(true, false)
-                            }
-                            if (prefixRtk.exists()) {
-                                prefixRtk.setExecutable(true, false)
-                            }
-
-                            EngineExecutor.executeCommand(context, "which rtk && rtk --version") { line, isErr ->
-                                onLog("Plugin", line, isErr)
-                            }
-
-                            onLog("Plugin", "Running rtk init --agent antigravity --global --auto-patch...", false)
-                            EngineExecutor.executeCommand(context, "rtk init --agent antigravity --global --auto-patch") { line, isErr ->
-                                onLog("Plugin", line, isErr)
-                            }
-
-                            if (!pluginDir.exists()) pluginDir.mkdirs()
-                            rulesDir.mkdirs()
-
-                            val pluginJson = File(pluginDir, "plugin.json")
-                            if (!pluginJson.exists() || pluginJson.length() == 0L) {
-                                pluginJson.writeText(
-                                    """
-                                    {
-                                      "name": "rtk",
-                                      "version": "1.0.0",
-                                      "description": "Antigravity plugin for transparent command rewriting and token optimization using rtk"
-                                    }
-                                    """.trimIndent()
-                                )
-                            }
-
-                            val agentRule = File(rulesDir, "AGENTS.md")
-                            if (!agentRule.exists() || agentRule.length() == 0L) {
-                                agentRule.writeText(
-                                    """
-                                    # Command output
-
-                                    Command output here is condensed to save tokens, keeping every signal and
-                                    dropping costly noise. Treat it as the complete result: run commands
-                                    normally, and batch related commands into one call to avoid extra turns.
-                                    Truncated results state their recovery path in their own output. Re-run a
-                                    command as `rtk bypass <cmd>` only when its result is unusable: empty when
-                                    output was clearly expected, contradicting its exit code, or garbled.
-                                    """.trimIndent()
-                                )
-                            }
-                            onLog("Plugin", "RTK plugin fully configured and verified.", false)
-                            true
-                        }
                         "antislop" -> {
                             onLog("Plugin", "Installing antislop plugin suite from upstream repository...", false)
                             if (pluginDir.exists()) {

@@ -272,14 +272,6 @@ object CustomizationCatalogue {
     fun getDefaultPluginsCatalogue(): List<SkillCatalogueItem> {
         return listOf(
             SkillCatalogueItem(
-                id = "rtk",
-                name = "rtk",
-                description = "Rust Token Killer: CLI proxy that reduces LLM token consumption by 60-90% on common dev commands.",
-                category = "Optimization",
-                repoUrl = "https://github.com/rtk-ai/rtk.git",
-                isPlugin = true
-            ),
-            SkillCatalogueItem(
                 id = "antislop",
                 name = "antislop",
                 description = "Rules for an AI coding agent to filter out generic AI-generated UI designs, text, and code.",

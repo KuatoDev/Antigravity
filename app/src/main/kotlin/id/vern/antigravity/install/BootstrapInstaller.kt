@@ -435,13 +435,6 @@ object BootstrapInstaller {
             if (srcPkg.exists()) srcPkg.copyTo(binPkg, overwrite = true)
         }
 
-        val rtkBin = File(prefix, "bin/rtk")
-        if (rtkBin.isFile) {
-            rtkBin.setReadable(true, false)
-            rtkBin.setExecutable(true, false)
-            try { Os.chmod(rtkBin.absolutePath, 493) } catch (e: Exception) {}
-        }
-
         val binDir = File(prefix, "bin").apply { mkdirs() }
         val aptWrapper = "#!/system/bin/sh\nexec \"\$(dirname \"\$0\")/pkg\" \"\$@\"\n"
 
