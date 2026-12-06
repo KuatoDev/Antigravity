@@ -1,6 +1,7 @@
 package id.vern.antigravity.viewmodel
 
 import android.content.Context
+import id.vern.antigravity.R
 import id.vern.antigravity.data.ChangedFileItem
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.util.NetworkDownloader
@@ -68,7 +69,7 @@ class GitStatusDelegate {
             if (targetF.exists() && targetF.isFile) {
                 targetF.readLines().take(40).joinToString("\n")
             } else {
-                "[File modified or newly created]"
+                context.getString(R.string.git_diff_placeholder_file_changed)
             }
         }
         mutableDiffCache.value = mutableDiffCache.value + (relativePath to result)

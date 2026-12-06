@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import id.vern.antigravity.AntigravityApp
 import id.vern.antigravity.R
 import id.vern.antigravity.executor.EngineExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,11 @@ object TerminalSessionManager {
     private val scope = CoroutineScope(Dispatchers.Main + Job())
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private fun appString(resId: Int, vararg args: Any): String {
+        val ctx = try { AntigravityApp.instance } catch (_: Exception) { null }
+        return if (ctx != null) ctx.getString(resId, *args) else ""
+    }
+
     fun initIfNeeded() {
         if (!initialized) {
             initialized = true
@@ -56,7 +62,7 @@ object TerminalSessionManager {
         sessionNames.add(name)
         currentSessionName.value = name
         val newBuf = mutableListOf<TerminalLine>()
-        val startLine = TerminalLine(text = "[Session $nextNum (Bionic Shell)]", isCommand = true)
+        val startLine = TerminalLine(text = appString(R.string.terminal_session_banner, nextNum), isCommand = true)
         newBuf.add(startLine)
         sessionBuffers[name] = newBuf
         lines.clear()
@@ -245,13 +251,13 @@ object TerminalSessionManager {
     fun killCurrentProcess() {
         if (currentSessionName.value == AGY_SESSION_NAME && EngineExecutor.isAgyRunning()) {
             EngineExecutor.stopAgyProcess()
-            appendAgyLine("^C [AGY process stopped by user]", isError = true)
+            appendAgyLine(appString(R.string.terminal_agy_process_stopped_by_user), isError = true)
             return
         }
         if (isRunning.value) {
             activeJob?.cancel()
-            lines.add(TerminalLine(text = "^C [Process terminated by user]", isError = true))
-            sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = "^C [Process terminated by user]", isError = true))
+            lines.add(TerminalLine(text = appString(R.string.terminal_process_terminated_by_user), isError = true))
+            sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = appString(R.string.terminal_process_terminated_by_user), isError = true))
             isRunning.value = false
         }
     }

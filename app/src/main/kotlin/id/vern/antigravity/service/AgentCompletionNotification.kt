@@ -121,7 +121,7 @@ object AgentCompletionNotification {
                 .setContentIntent(pendingIntent)
 
             val safeSubText = conversationTitle?.trim()
-            if (!safeSubText.isNullOrBlank() && safeSubText != "New Conversation") {
+            if (!safeSubText.isNullOrBlank() && safeSubText != context.getString(R.string.chat_new_conversation)) {
                 builder.setSubText(safeSubText.take(48))
             }
 

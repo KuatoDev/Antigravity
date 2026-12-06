@@ -215,7 +215,7 @@ object TranscriptTurnParser {
                             AgentExecutionStep(
                                 id = "step_${i}_thought",
                                 kind = AgentStepKind.THOUGHT,
-                                title = "Thought",
+                                title = context.getString(R.string.chat_step_thought),
                                 detail = safeThinking,
                                 durationSeconds = durationSec,
                                 isCompleted = true
@@ -285,7 +285,7 @@ object TranscriptTurnParser {
                                         action.isNotBlank() -> action
                                         summary.isNotBlank() -> summary
                                         cmd.isNotBlank() -> cmd
-                                        else -> "Command"
+                                        else -> context.getString(R.string.chat_step_command)
                                     }
                                     val safeCmdDetail = nextGenericContent
                                     steps.add(
@@ -304,7 +304,7 @@ object TranscriptTurnParser {
                                         AgentExecutionStep(
                                             id = "step_${i}_tool_${t}",
                                             kind = AgentStepKind.COMMAND,
-                                            title = if (dur > 0) "schedule (${dur}s)" else "schedule task",
+                                            title = if (dur > 0) context.getString(R.string.chat_step_schedule_duration, dur) else context.getString(R.string.chat_step_schedule_task),
                                             isCompleted = true
                                         )
                                     )
@@ -315,7 +315,7 @@ object TranscriptTurnParser {
                                         AgentExecutionStep(
                                             id = "step_${i}_tool_${t}",
                                             kind = AgentStepKind.SEARCH,
-                                            title = q.ifEmpty { "web" },
+                                            title = q.ifEmpty { context.getString(R.string.chat_step_web_search) },
                                             isCompleted = true
                                         )
                                     )
@@ -509,7 +509,7 @@ object TranscriptTurnParser {
                                         action.isNotBlank() -> action
                                         summary.isNotBlank() -> summary
                                         cmd.isNotBlank() -> cmd
-                                        else -> "Command"
+                                        else -> context.getString(R.string.chat_step_command)
                                     }
                                     currentAssistantSteps.add(
                                         AgentExecutionStep(

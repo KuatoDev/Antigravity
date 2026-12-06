@@ -96,7 +96,7 @@ fun DiffViewer(
                     Spacer(modifier = Modifier.width(6.dp))
                     Column {
                         Text(
-                            text = "Diff: $fileName",
+                            text = stringResource(R.string.diff_title_file, fileName),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )

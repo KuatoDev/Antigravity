@@ -1,6 +1,7 @@
 package id.vern.antigravity.viewmodel
 
 import android.content.Context
+import id.vern.antigravity.R
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.service.TerminalLine
 import kotlinx.coroutines.CoroutineScope
@@ -74,7 +75,7 @@ class CustomizationInstallerDelegate {
                 val exitCode = EngineExecutor.executeCommand(context, cloneCmd, context.filesDir) { _, _ -> }
 
                 if (exitCode != 0 || !stagingDir.exists()) {
-                    repoInspectionError.value = "Failed to clone repository"
+                    repoInspectionError.value = context.getString(R.string.customization_error_clone_failed)
                     isInspectingRepo.value = false
                     return@launch
                 }
@@ -122,12 +123,12 @@ class CustomizationInstallerDelegate {
                     }
 
                 if (discovered.isEmpty()) {
-                    repoInspectionError.value = "No SKILL.md found in repository"
+                    repoInspectionError.value = context.getString(R.string.customization_error_no_skill_md)
                 } else {
                     discoveredRepoSkills.value = discovered.sortedBy { it.name }
                 }
             } catch (e: Exception) {
-                repoInspectionError.value = e.message ?: "Failed to inspect repository"
+                repoInspectionError.value = e.message ?: context.getString(R.string.customization_error_inspect_failed)
             } finally {
                 isInspectingRepo.value = false
             }
@@ -193,7 +194,7 @@ class CustomizationInstallerDelegate {
             append("echo '[Agent] Skill ${skillItem.name} successfully installed and verified!'")
         }
 
-        val initialLines = listOf(TerminalLine(text = "$ Installing skill ${skillItem.name}...", isCommand = true))
+        val initialLines = listOf(TerminalLine(text = context.getString(R.string.customization_terminal_installing_skill, skillItem.name), isCommand = true))
         mutableActiveInstallProgress.value = CustomizationInstallProgress(
             title = skillItem.name,
             command = cmd,
@@ -303,7 +304,7 @@ class CustomizationInstallerDelegate {
         }
         val cmd = gitEnvSetup + rawCmd
 
-        val initialLines = listOf(TerminalLine(text = "$ Installing plugin ${pluginItem.name}...", isCommand = true))
+        val initialLines = listOf(TerminalLine(text = context.getString(R.string.customization_terminal_installing_plugin, pluginItem.name), isCommand = true))
         mutableActiveInstallProgress.value = CustomizationInstallProgress(
             title = pluginItem.name,
             command = cmd,
@@ -405,7 +406,7 @@ class CustomizationInstallerDelegate {
         }
         val cmd = gitEnvSetup + rawCmd
 
-        val initialLines = listOf(TerminalLine(text = "$ Updating $typeLabel ${track.name}...", isCommand = true))
+        val initialLines = listOf(TerminalLine(text = context.getString(R.string.customization_terminal_updating, typeLabel, track.name), isCommand = true))
         mutableActiveInstallProgress.value = CustomizationInstallProgress(
             title = track.name,
             command = cmd,
@@ -540,7 +541,7 @@ class CustomizationInstallerDelegate {
         }
         val cmd = gitEnvSetup + rawCmd
 
-        val initialLines = listOf(TerminalLine(text = "$ Installing $typeLabel $safeName from $cleanUrl...", isCommand = true))
+        val initialLines = listOf(TerminalLine(text = context.getString(R.string.customization_terminal_installing_from_repo, typeLabel, safeName, cleanUrl), isCommand = true))
         mutableActiveInstallProgress.value = CustomizationInstallProgress(
             title = safeName,
             command = cmd,
@@ -659,9 +660,9 @@ class CustomizationInstallerDelegate {
             append("echo '[Agent] Successfully installed ${selectedSkills.size} skill(s)!'")
         }
 
-        val initialLines = listOf(TerminalLine(text = "$ Installing ${selectedSkills.size} skill(s) from $cleanUrl...", isCommand = true))
+        val initialLines = listOf(TerminalLine(text = context.getString(R.string.customization_terminal_installing_skills_from_repo, selectedSkills.size, cleanUrl), isCommand = true))
         mutableActiveInstallProgress.value = CustomizationInstallProgress(
-            title = if (selectedSkills.size == 1) selectedSkills.first().name else "${selectedSkills.size} Skills",
+            title = if (selectedSkills.size == 1) selectedSkills.first().name else context.getString(R.string.customization_install_skills_count_title, selectedSkills.size),
             command = cmd,
             lines = initialLines,
             isRunning = true

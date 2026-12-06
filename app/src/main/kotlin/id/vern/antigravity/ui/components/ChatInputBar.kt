@@ -110,6 +110,7 @@ import id.vern.antigravity.data.QueuedMessage
 import id.vern.antigravity.data.RunningTask
 import id.vern.antigravity.data.RunningSubagent
 import id.vern.antigravity.data.SlashAction
+import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityRed
 import kotlin.math.cos
@@ -185,6 +186,7 @@ fun ChatInputBar(
     isExecuting: Boolean,
     selectedModel: String,
     thinkingBudget: String,
+    availableModels: List<CliModel> = emptyList(),
     attachedFiles: List<AttachedFile>,
     queuedMessages: List<QueuedMessage> = emptyList(),
     runningTasks: List<RunningTask> = emptyList(),
@@ -976,10 +978,20 @@ fun ChatInputBar(
 
                         Spacer(modifier = Modifier.width(4.dp))
 
+                        // Pill must always show a model name, never a call-to-action.
+                        // selectedModel is the persisted preference value; when it is
+                        // blank, fall back to the first entry of the loaded catalog.
+                        // When no catalog is loaded yet, show empty text rather than
+                        // inventing a model name.
+                        val resolvedModelName = if (selectedModel.isNotBlank()) {
+                            selectedModel
+                        } else {
+                            availableModels.firstOrNull()?.displayName.orEmpty()
+                        }
                         val pillText = when {
-                            selectedModel.isBlank() -> stringResource(R.string.chat_model_select)
-                            thinkingBudget.isNotBlank() -> "$selectedModel $thinkingBudget"
-                            else -> selectedModel
+                            resolvedModelName.isBlank() -> ""
+                            thinkingBudget.isNotBlank() -> "$resolvedModelName $thinkingBudget"
+                            else -> resolvedModelName
                         }
 
                         Surface(

@@ -1,6 +1,7 @@
 package id.vern.antigravity.viewmodel
 
 import android.content.Context
+import id.vern.antigravity.R
 import android.util.Log
 import id.vern.antigravity.executor.EngineExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -169,7 +170,7 @@ class CustomizationCatalogueDelegate {
                     val nameLower = dir.name.lowercase()
                     val skillFile = File(dir, "SKILL.md")
                     if (skillFile.exists() && !seen.contains(nameLower)) {
-                        var desc = "Custom user skill"
+                        var desc = context.getString(R.string.customization_desc_custom_user_skill)
                         val descLine = skillFile.readLines().take(20).firstOrNull { it.trim().startsWith("description:") }
                         if (descLine != null) {
                             desc = descLine.substringAfter("description:").trim().trim('"', '\'')
@@ -184,7 +185,7 @@ class CustomizationCatalogueDelegate {
                             val nNameLower = nDir.name.lowercase()
                             if (!seen.contains(nNameLower)) {
                                 val nSkillFile = File(nDir, "SKILL.md")
-                                var desc = "Community skill from ${dir.name}"
+                                var desc = context.getString(R.string.customization_desc_community_skill_from, dir.name)
                                 if (nSkillFile.exists()) {
                                     val descLine = nSkillFile.readLines().take(20).firstOrNull { it.trim().startsWith("description:") }
                                     if (descLine != null) {
@@ -214,7 +215,7 @@ class CustomizationCatalogueDelegate {
                             val sNameLower = sDir.name.lowercase()
                             if (!seen.contains(sNameLower)) {
                                 val skillFile = File(sDir, "SKILL.md")
-                                var desc = "Plugin skill from ${pDir.name}"
+                                var desc = context.getString(R.string.customization_desc_plugin_skill_from, pDir.name)
                                 if (skillFile.exists()) {
                                     val descLine = skillFile.readLines().take(20).firstOrNull { it.trim().startsWith("description:") }
                                     if (descLine != null) {
@@ -240,7 +241,7 @@ class CustomizationCatalogueDelegate {
                             val nameLower = dir.name.lowercase()
                             if (!seen.contains(nameLower)) {
                                 val skillFile = File(dir, "SKILL.md")
-                                var desc = "Workspace skill"
+                                var desc = context.getString(R.string.customization_desc_workspace_skill)
                                 if (skillFile.exists()) {
                                     val descLine = skillFile.readLines().take(20).firstOrNull { it.trim().startsWith("description:") }
                                     if (descLine != null) {
@@ -356,7 +357,7 @@ class CustomizationCatalogueDelegate {
                     val nameLower = dir.name.lowercase()
                     if (!seen.contains(nameLower)) {
                         seen.add(nameLower)
-                        var desc = "Plugin extension for Antigravity"
+                        var desc = context.getString(R.string.customization_desc_plugin_extension)
                         val pluginJson = File(dir, "plugin.json")
                         var jsonValid = false
                         if (pluginJson.exists()) {
@@ -374,7 +375,7 @@ class CustomizationCatalogueDelegate {
                             }
                         }
 
-                        if (desc == "Plugin extension for Antigravity") {
+                        if (desc == context.getString(R.string.customization_desc_plugin_extension)) {
                             val ruleFile = File(dir, "rules/AGENTS.md")
                             if (ruleFile.exists()) {
                                 val firstLines = ruleFile.readLines().take(10)
@@ -558,7 +559,7 @@ class CustomizationCatalogueDelegate {
         val agentsFile = File(configDir, "AGENTS.md")
         if (agentsFile.exists() && agentsFile.length() > 0) {
             val firstLine = agentsFile.readLines().firstOrNull { it.trim().startsWith("#") }?.removePrefix("#")?.trim()
-            val desc = firstLine ?: "Core global behavior and environment execution standards"
+            val desc = firstLine ?: context.getString(R.string.customization_desc_core_global_rules)
             rules.add("AGENTS.md" to desc)
         }
 
@@ -568,7 +569,7 @@ class CustomizationCatalogueDelegate {
                 val ruleFile = File(pDir, "rules/AGENTS.md")
                 if (ruleFile.exists()) {
                     val firstLine = ruleFile.readLines().firstOrNull { it.trim().startsWith("#") }?.removePrefix("#")?.trim()
-                    val desc = firstLine ?: "Plugin rules for ${pDir.name}"
+                    val desc = firstLine ?: context.getString(R.string.customization_desc_plugin_rules_for, pDir.name)
                     rules.add("RULE[${pDir.name}/rules/AGENTS.md]" to desc)
                 }
             }
