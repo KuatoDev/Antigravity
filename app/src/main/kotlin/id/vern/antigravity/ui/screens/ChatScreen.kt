@@ -1820,6 +1820,7 @@ fun ChatScreen(
                 ChatInputBar(
                     isExecuting = isExecuting,
                     selectedModel = selectedModel,
+                    availableModels = cliModels,
                     thinkingBudget = thinkingBudget,
                     attachedFiles = attachedFiles,
                     queuedMessages = queuedMessages,

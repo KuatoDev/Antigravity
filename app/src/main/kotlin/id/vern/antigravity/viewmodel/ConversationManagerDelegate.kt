@@ -1,6 +1,7 @@
 package id.vern.antigravity.viewmodel
 
 import android.content.Context
+import id.vern.antigravity.R
 import id.vern.antigravity.AntigravityApp
 import id.vern.antigravity.data.ChatMessage
 import kotlinx.coroutines.CoroutineScope
@@ -19,11 +20,16 @@ class ConversationManagerDelegate {
     private val mutableActiveConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = mutableActiveConversationId.asStateFlow()
 
-    private val mutableConversationTitle = MutableStateFlow("New Conversation")
+    private val mutableConversationTitle = MutableStateFlow(defaultConversationTitle(null))
     val conversationTitle: StateFlow<String> = mutableConversationTitle.asStateFlow()
 
     private val mutableIsConversationPinned = MutableStateFlow(false)
     val isConversationPinned: StateFlow<Boolean> = mutableIsConversationPinned.asStateFlow()
+
+    private fun defaultConversationTitle(context: Context?): String {
+        val ctx = context ?: try { AntigravityApp.instance } catch (_: Exception) { null }
+        return ctx?.getString(R.string.chat_new_conversation) ?: "New Conversation"
+    }
 
     fun saveConversationHistory(context: Context) {
         ConversationPersistence.saveConversationHistory(context, mutableConversationHistory.value)
@@ -69,7 +75,7 @@ class ConversationManagerDelegate {
             saveLastActiveConversationId(context, activeSummary.id)
         } else {
             mutableActiveConversationId.value = null
-            mutableConversationTitle.value = "New Conversation"
+            mutableConversationTitle.value = defaultConversationTitle(context)
             mutableIsConversationPinned.value = false
             onMessagesLoaded(emptyList())
         }
@@ -87,7 +93,7 @@ class ConversationManagerDelegate {
         if (context != null && currentId != null && currentMessages.isNotEmpty()) {
             saveMessagesForConversation(context, currentId, currentMessages, scope)
         }
-        mutableConversationTitle.value = "New Conversation"
+        mutableConversationTitle.value = defaultConversationTitle(context)
         mutableActiveConversationId.value = null
         mutableIsConversationPinned.value = false
         onClearState()
@@ -245,7 +251,7 @@ class ConversationManagerDelegate {
                 onNextSummaryLoaded(nextConv)
             } else {
                 mutableActiveConversationId.value = null
-                mutableConversationTitle.value = "New Conversation"
+                mutableConversationTitle.value = defaultConversationTitle(targetContext)
                 mutableIsConversationPinned.value = false
                 onCleared?.invoke()
                 if (targetContext != null) {
@@ -272,7 +278,7 @@ class ConversationManagerDelegate {
                 deleteConversation(context, match.id, onNextSummaryLoaded, onCleared, onLog)
             } else {
                 onCleared?.invoke()
-                mutableConversationTitle.value = "New Conversation"
+                mutableConversationTitle.value = defaultConversationTitle(context)
                 mutableIsConversationPinned.value = false
             }
         }

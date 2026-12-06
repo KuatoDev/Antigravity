@@ -412,7 +412,7 @@ fun ModelSelectorDialog(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            text = "$quotaPct% remaining",
+                                            text = stringResource(R.string.status_remaining_pct, quotaPct),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (quotaPct > 20) AntigravityGreen else MaterialTheme.colorScheme.error
@@ -616,7 +616,7 @@ fun UsageLimitsDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text(
-                                        text = "Your Plan: $planName",
+                                        text = stringResource(R.string.model_plan_current, planName),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface

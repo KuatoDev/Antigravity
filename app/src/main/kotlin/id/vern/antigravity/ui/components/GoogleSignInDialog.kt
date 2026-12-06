@@ -142,7 +142,7 @@ fun GoogleSignInDialog(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = userName?.ifBlank { "Google User" } ?: "Google User",
+                                    text = if (userName.isNullOrBlank()) stringResource(R.string.google_signin_user_fallback) else userName,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface

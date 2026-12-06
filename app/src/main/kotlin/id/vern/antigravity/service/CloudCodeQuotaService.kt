@@ -1,6 +1,8 @@
 package id.vern.antigravity.service
 
 import android.content.Context
+import id.vern.antigravity.AntigravityApp
+import id.vern.antigravity.R
 import android.os.Environment
 import android.util.Log
 import id.vern.antigravity.data.AvailableModelInfo
@@ -35,6 +37,11 @@ import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
 
 object CloudCodeQuotaService {
+
+    private fun appString(resId: Int, vararg args: Any): String {
+        val ctx = try { AntigravityApp.instance } catch (_: Exception) { null }
+        return if (ctx != null) ctx.getString(resId, *args) else ""
+    }
     private const val TAG = "CloudCodeQuota"
     private val CLOUDCODE_API_BASES = listOf(
         "https://daily-cloudcode-pa.googleapis.com",
@@ -239,26 +246,26 @@ object CloudCodeQuotaService {
     }
 
     fun formatResetCountdown(resetTime: String?): String {
-        val validReset = sanitizeResetTime(resetTime) ?: return "<1 minute"
+        val validReset = sanitizeResetTime(resetTime) ?: return appString(R.string.quota_countdown_under_one_minute)
         return try {
             val target = Instant.parse(validReset)
             val now = Instant.now()
             val diffMs = Duration.between(now, target).toMillis()
-            if (diffMs <= 0) return "<1 minute"
+            if (diffMs <= 0) return appString(R.string.quota_countdown_under_one_minute)
             val totalMins = diffMs / 60000
             val days = totalMins / 1440
             val hours = (totalMins % 1440) / 60
             val mins = totalMins % 60
             when {
-                days > 0 && hours > 0 -> "$days days, $hours hours"
-                days > 0 -> "$days days"
-                hours > 0 && mins > 0 -> "$hours hours, $mins minutes"
-                hours > 0 -> "$hours hours"
-                mins > 0 -> "$mins minutes"
-                else -> "<1 minute"
+                days > 0 && hours > 0 -> appString(R.string.quota_countdown_days_hours, days, hours)
+                days > 0 -> appString(R.string.quota_countdown_days, days)
+                hours > 0 && mins > 0 -> appString(R.string.quota_countdown_hours_minutes, hours, mins)
+                hours > 0 -> appString(R.string.quota_countdown_hours, hours)
+                mins > 0 -> appString(R.string.quota_countdown_minutes, mins)
+                else -> appString(R.string.quota_countdown_under_one_minute)
             }
         } catch (e: Exception) {
-            "<1 minute"
+            appString(R.string.quota_countdown_under_one_minute)
         }
     }
 
@@ -268,7 +275,7 @@ object CloudCodeQuotaService {
             val target = Instant.parse(validReset)
             val now = Instant.now()
             val diffMs = Duration.between(now, target).toMillis()
-            if (diffMs <= 0) return "Resets in <1m"
+            if (diffMs <= 0) return appString(R.string.quota_resets_in_under_one_minute)
             val totalMins = diffMs / 60000
             val days = totalMins / 1440
             val hours = (totalMins % 1440) / 60
@@ -281,7 +288,7 @@ object CloudCodeQuotaService {
                 mins > 0 -> "${mins}m"
                 else -> "<1m"
             }
-            "Resets in $str"
+            appString(R.string.quota_resets_in, str)
         } catch (e: Exception) {
             null
         }
@@ -586,13 +593,13 @@ object CloudCodeQuotaService {
                         val syntheticBuckets = listOf(
                             QuotaBucket(
                                 bucketId = "${prov.lowercase()}-5h",
-                                displayName = "Five Hour Limit Remaining",
+                                displayName = appString(R.string.quota_bucket_five_hour_title),
                                 window = "5h",
                                 resetTime = reset,
                                 description = if (!reset.isNullOrBlank()) {
-                                    "You have used some of your 5-hour limit, it will fully refresh in ${formatResetCountdown(reset)}."
+                                    appString(R.string.quota_bucket_five_hour_desc, formatResetCountdown(reset))
                                 } else {
-                                    "Resets in 5 hours"
+                                    appString(R.string.quota_bucket_resets_in_five_hours)
                                 },
                                 remainingFraction = fraction,
                                 disabled = false,
@@ -603,7 +610,7 @@ object CloudCodeQuotaService {
                         finalGroupsList.add(
                             QuotaGroup(
                                 displayName = groupDisplayName,
-                                description = "Models within this group: ${groupSharedTitles.joinToString(", ")}",
+                                description = appString(R.string.quota_group_models_within, groupSharedTitles.joinToString(", ")),
                                 sharedModels = groupSharedTitles,
                                 buckets = syntheticBuckets,
                                 modelIds = groupModelIds
@@ -616,7 +623,7 @@ object CloudCodeQuotaService {
             // Add server groups
             for (pg in parsedGroups) {
                 val desc = if (pg.rawDescription.isNotBlank()) pg.rawDescription
-                    else if (pg.matchedSharedTitles.isNotEmpty()) "Models within this group: ${pg.matchedSharedTitles.joinToString(", ")}"
+                    else if (pg.matchedSharedTitles.isNotEmpty()) appString(R.string.quota_group_models_within, pg.matchedSharedTitles.joinToString(", "))
                     else ""
 
                 finalGroupsList.add(

@@ -81,7 +81,7 @@ object CoreUpdateDelegate {
             currentState.copy(
                 isChecking = false,
                 currentVersion = current,
-                error = e.message ?: "Network error"
+                error = e.message ?: context.getString(R.string.core_update_error_network)
             )
         }
     }
@@ -111,7 +111,7 @@ object CoreUpdateDelegate {
             onOutputLine(TerminalLine(text = context.getString(R.string.core_update_success, newVer), isError = false))
             onSuccess(newVer)
         } else {
-            val err = result.exceptionOrNull()?.message ?: "Unknown error"
+            val err = result.exceptionOrNull()?.message ?: context.getString(R.string.core_update_error_unknown)
             onOutputLine(TerminalLine(text = context.getString(R.string.core_update_failed, err), isError = true))
             onError(err)
         }
