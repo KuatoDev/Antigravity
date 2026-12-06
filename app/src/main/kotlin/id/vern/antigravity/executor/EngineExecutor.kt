@@ -962,6 +962,7 @@ object EngineExecutor {
                     onOutputLine("No verified ACP model candidate matches the selected model: $cliModelId", true)
                     return@withContext 1
                 }
+                var modelApplied = false
                 for (candidate in candidates) {
                     sendRpc(nextId, "session/set_model", JSONObject().apply {
                         put("sessionId", activeSessionId)
@@ -969,8 +970,13 @@ object EngineExecutor {
                     })
                     val setModelResp = readUntilResponse(nextId++)
                     if (setModelResp != null && !setModelResp.has("error")) {
+                        modelApplied = true
                         break
                     }
+                }
+                if (!modelApplied) {
+                    onOutputLine("ACP session/set_model rejected the selected model: $cliModelId", true)
+                    return@withContext ACP_UNAVAILABLE
                 }
             }
 
