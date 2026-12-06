@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
+import id.vern.antigravity.oauth.AuthMode
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.RuleItem
@@ -99,6 +101,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -129,6 +132,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -3573,6 +3577,9 @@ fun AccountSettingsPage(
     val codeAssistTier by viewModel.codeAssistTier.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
     val token: String? = remember(userEmail) { OAuthManager.getAccessToken(context) }
+    var authMode by remember { mutableStateOf(AuthModeStore.getMode(context)) }
+    var savedGeminiKey by remember { mutableStateOf(AuthModeStore.getGeminiApiKey(context)) }
+    var geminiKeyInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -3812,6 +3819,151 @@ fun AccountSettingsPage(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.account_btn_sign_in))
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            SettingsCard {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.auth_mode_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
+                                authMode = AuthMode.ANTIGRAVITY
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        RadioButton(
+                            selected = authMode == AuthMode.ANTIGRAVITY,
+                            onClick = {
+                                viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
+                                authMode = AuthMode.ANTIGRAVITY
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.auth_mode_antigravity),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.auth_mode_antigravity_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
+                                authMode = AuthMode.GEMINI_KEY
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        RadioButton(
+                            selected = authMode == AuthMode.GEMINI_KEY,
+                            onClick = {
+                                viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
+                                authMode = AuthMode.GEMINI_KEY
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.auth_mode_gemini_key),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.auth_mode_gemini_key_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (authMode == AuthMode.GEMINI_KEY) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = if (savedGeminiKey.isNotBlank()) {
+                                stringResource(
+                                    R.string.auth_mode_key_saved,
+                                    stringResource(R.string.auth_mode_key_masked, savedGeminiKey.takeLast(4))
+                                )
+                            } else {
+                                stringResource(R.string.auth_mode_key_empty)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        OutlinedTextField(
+                            value = geminiKeyInput,
+                            onValueChange = { geminiKeyInput = it },
+                            label = { Text(stringResource(R.string.auth_mode_key_label)) },
+                            placeholder = { Text(stringResource(R.string.auth_mode_key_hint)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    AuthModeStore.saveGeminiApiKey(context, geminiKeyInput.trim())
+                                    savedGeminiKey = AuthModeStore.getGeminiApiKey(context)
+                                    geminiKeyInput = ""
+                                    viewModel.onGeminiApiKeyChanged(context)
+                                    Toast.makeText(context, context.getString(R.string.auth_mode_key_saved_toast), Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = geminiKeyInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(stringResource(R.string.auth_mode_key_save))
+                            }
+
+                            if (savedGeminiKey.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        AuthModeStore.clearGeminiApiKey(context)
+                                        savedGeminiKey = AuthModeStore.getGeminiApiKey(context)
+                                        viewModel.onGeminiApiKeyChanged(context)
+                                        Toast.makeText(context, context.getString(R.string.auth_mode_key_deleted_toast), Toast.LENGTH_SHORT).show()
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(stringResource(R.string.auth_mode_key_delete))
+                                }
+                            }
                         }
                     }
                 }

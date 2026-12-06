@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.util.Log
 import id.vern.antigravity.R
 import id.vern.antigravity.gateway.SystemGatewayServer
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.util.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +132,10 @@ class CoreServerService : Service() {
                     pb.environment()["PREFIX"] = "${filesDir.absolutePath}/usr"
                     pb.environment()["AGY_APPLICATION_ID"] = packageName
                     pb.environment()["APPLICATION_ID"] = packageName
+                    if (AuthModeStore.isGeminiKeyMode(this@CoreServerService)) {
+                        val geminiApiKey = AuthModeStore.getGeminiApiKey(this@CoreServerService)
+                        if (geminiApiKey.isNotBlank()) pb.environment()["GEMINI_API_KEY"] = geminiApiKey
+                    }
                     pb.start()
                 }
             } catch (e: Exception) {

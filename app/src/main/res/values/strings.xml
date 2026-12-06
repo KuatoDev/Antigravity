@@ -149,6 +149,20 @@
     <string name="account_token_label">Access Token</string>
     <string name="account_token_copied">Access token copied to clipboard</string>
     <string name="account_btn_models_usage">Models &amp; Usage</string>
+    <string name="auth_mode_title">Authentication Mode</string>
+    <string name="auth_mode_antigravity">Antigravity</string>
+    <string name="auth_mode_antigravity_desc">Sign in with your Google account</string>
+    <string name="auth_mode_gemini_key">Gemini API Key</string>
+    <string name="auth_mode_gemini_key_desc">Use your own Gemini API key instead of signing in</string>
+    <string name="auth_mode_key_label">Gemini API Key</string>
+    <string name="auth_mode_key_hint">Enter your Gemini API key</string>
+    <string name="auth_mode_key_save">Save</string>
+    <string name="auth_mode_key_delete">Delete</string>
+    <string name="auth_mode_key_saved">Key saved: %1$s</string>
+    <string name="auth_mode_key_masked">••••••••%1$s</string>
+    <string name="auth_mode_key_empty">No API key saved yet</string>
+    <string name="auth_mode_key_saved_toast">Gemini API key saved</string>
+    <string name="auth_mode_key_deleted_toast">Gemini API key deleted</string>
 
     <string name="chat_new_conversation">New Conversation</string>
 

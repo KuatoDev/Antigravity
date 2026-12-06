@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import id.vern.antigravity.gateway.GatewayTokenStore
 import id.vern.antigravity.install.BootstrapInstaller
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -141,6 +142,10 @@ object EngineExecutor {
             env["APPLICATION_ID"] = context.packageName
             env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
             env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
+            if (AuthModeStore.isGeminiKeyMode(context)) {
+                val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
+                if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
+            }
 
             val process = pb.start()
 
@@ -342,6 +347,10 @@ object EngineExecutor {
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
                 env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
+                if (AuthModeStore.isGeminiKeyMode(context)) {
+                    val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
+                    if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
+                }
 
                 streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
@@ -397,6 +406,10 @@ object EngineExecutor {
                 env["APPLICATION_ID"] = context.packageName
                 env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
                 env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
+                if (AuthModeStore.isGeminiKeyMode(context)) {
+                    val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
+                    if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
+                }
                 streamProcess(pb, conversationId, onOutputLine)
             } catch (e: Exception) {
                 onOutputLine("Engine wrapper execution failed: ${e.message}", true)
@@ -711,6 +724,10 @@ object EngineExecutor {
         env["APPLICATION_ID"] = context.packageName
         env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
         env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
+        if (AuthModeStore.isGeminiKeyMode(context)) {
+            val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
+            if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
+        }
 
         val process = try {
             pb.start()
@@ -1247,6 +1264,10 @@ object EngineExecutor {
         env["APPLICATION_ID"] = context.packageName
         env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
         env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
+        if (AuthModeStore.isGeminiKeyMode(context)) {
+            val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
+            if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
+        }
 
         val process = try {
             pb.start()
