@@ -75,8 +75,6 @@ import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 
-val ThinkingEfforts = listOf("Low", "Medium", "High")
-
 data class DisplayAiModel(
     val id: String,
     val name: String,
@@ -89,18 +87,18 @@ data class DisplayAiModel(
 
     val effortCliIds: Map<String, String> = emptyMap(),
 
-    val efforts: List<String> = ThinkingEfforts,
+    val efforts: List<String> = emptyList(),
 
     val descriptionRes: Int? = null
 ) {
 
     fun cliIdFor(effort: String?): String? {
-        if (effort != null) {
-            effortCliIds.entries.firstOrNull { it.key.equals(effort, ignoreCase = true) }?.let { return it.value }
-        }
-        return cliId
-            ?: effortCliIds.entries.firstOrNull { it.key.equals("Medium", ignoreCase = true) }?.value
-            ?: effortCliIds.values.firstOrNull()
+        // Reasoning is bound to the model: an effort resolves only to the
+        // exact catalog variant registered for it in effortCliIds. There is
+        // no substitute variant: an effort this family does not offer
+        // resolves to null, never to another effort's model ID.
+        if (effort.isNullOrBlank()) return cliId
+        return effortCliIds.entries.firstOrNull { it.key.equals(effort, ignoreCase = true) }?.value
     }
 }
 
@@ -127,11 +125,17 @@ fun List<CliModel>.toDisplayAiModels(): List<DisplayAiModel> {
             },
             cliId = bare?.cliId,
             effortCliIds = effortCliIds,
-            efforts = AgyModelsService.EFFORT_LEVELS.filter { it in effortCliIds }.ifEmpty {
-                if (first.displayName.contains("Orchestrator", ignoreCase = true) ||
-                    first.cliId.contains("orchestrator", ignoreCase = true)
-                ) ThinkingEfforts else emptyList()
-            }
+            // Offered efforts are exactly the variants present in this
+            // family's catalog (the keys of effortCliIds), so tiers with
+            // more variants (e.g. XHigh, Max) appear automatically.
+            // EFFORT_LEVELS only supplies the display priority order;
+            // catalog efforts outside it follow alphabetically.
+            efforts = effortCliIds.keys.sortedWith(
+                compareBy<String> { effort ->
+                    AgyModelsService.EFFORT_LEVELS.indexOfFirst { it.equals(effort, ignoreCase = true) }
+                        .let { index -> if (index >= 0) index else Int.MAX_VALUE }
+                }.thenBy { it.lowercase() }
+            )
         )
     }
 }

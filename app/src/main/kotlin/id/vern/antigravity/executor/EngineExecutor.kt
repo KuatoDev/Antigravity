@@ -529,18 +529,6 @@ object EngineExecutor {
         val raw = requestedModelId.trim()
         if (raw.isEmpty()) return emptyList()
 
-        val effortLower = thinkingEffort?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "high"
-        val strippedTiered = raw
-            .replace(Regex("[-_]tiered(?=[-_]|$)", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("\\s*\\([^)]*\\)", RegexOption.IGNORE_CASE), "")
-            .trim()
-            .lowercase()
-            .replace(" ", "-")
-        val baseWithoutEffort = strippedTiered.replace(
-            Regex("[-_](?:thinking|high|medium|low|xhigh|max)$", RegexOption.IGNORE_CASE),
-            ""
-        )
-
         val availableIds = mutableListOf<String>()
         val availArr = sessionResult?.optJSONObject("models")?.optJSONArray("availableModels")
         if (availArr != null) {
@@ -550,60 +538,34 @@ object EngineExecutor {
             }
         }
 
-        // (a) Verified matching: candidates may only come from the session's
-        // availableModels list. Nothing is fabricated here.
-        val candidates = linkedSetOf<String>()
-        if (availableIds.isNotEmpty()) {
-            // 1. Base + requested effort (prioritize user-selected reasoning effort)
-            availableIds.firstOrNull { it.equals("$baseWithoutEffort-$effortLower", ignoreCase = true) }?.let { candidates.add(it) }
-            // 2. Exact match in availableModels
-            availableIds.firstOrNull { it.equals(raw, ignoreCase = true) }?.let { candidates.add(it) }
-            availableIds.firstOrNull { it.equals(strippedTiered, ignoreCase = true) }?.let { candidates.add(it) }
-            // 3. Base + common efforts
-            for (eff in listOf("high", "medium", "low", "xhigh")) {
-                availableIds.firstOrNull { it.equals("$baseWithoutEffort-$eff", ignoreCase = true) }?.let { candidates.add(it) }
-            }
-            // 4. Prefix / family match (e.g. gemini-4-hydrogen-sonar -> gemini-4-hydrogen-high)
-            val familyPrefix = baseWithoutEffort.split("-").take(3).joinToString("-")
-            if (familyPrefix.isNotEmpty()) {
-                availableIds.firstOrNull { it.equals("$familyPrefix-$effortLower", ignoreCase = true) }?.let { candidates.add(it) }
-                availableIds.firstOrNull { it.startsWith("$familyPrefix-", ignoreCase = true) }?.let { candidates.add(it) }
-            }
-        }
-
-        // (b) Last-resort fallback, isolated in resolveAcpModelFallback below
-        // so its semantics can be swapped without touching (a).
         if (availableIds.isEmpty()) {
             return resolveAcpModelFallback(raw)
         }
 
-        return candidates.filter { it.isNotBlank() }
+        // Reasoning is bound to the model: the only candidate is the exact
+        // requested ID when the session's availableModels contains it. No
+        // derived, family-prefix, or effort-substituted IDs are ever
+        // constructed. When the exact ID is absent the result is empty and
+        // the caller stops with a clear error instead of silently running
+        // a different reasoning variant.
+        return availableIds.firstOrNull { it.equals(raw, ignoreCase = true) }
+            ?.let { listOf(it) }
+            ?: emptyList()
     }
 
     // === ACP MODEL FALLBACK (isolated point) ===
     // Single place that decides the candidate list when the session returned
-    // no availableModels to match against. Semantics verified against the
-    // agy CLI itself (see the note inside the function): the exact requested
-    // ID first, then its base ID, which the CLI resolves on its own. A blank
-    // ID yields an empty list, and the caller then stops with an error
-    // instead of prompting.
+    // no availableModels to match against: exactly the requested ID, nothing
+    // else. A base ID with the effort suffix stripped is NOT used as a
+    // fallback: verified against agy CLI 1.5.25 (6 Dec 2026), the CLI accepts
+    // a suffix-less base ID but resolves it to the running session's variant
+    // on its own, which would silently unbind reasoning from the model the
+    // user picked. A blank ID yields an empty list, and the caller then
+    // stops with an error instead of prompting.
     private fun resolveAcpModelFallback(requestedModelId: String): List<String> {
         val raw = requestedModelId.trim()
         if (raw.isEmpty()) return emptyList()
-        val candidates = linkedSetOf(raw)
-        // Verified against agy CLI 1.5.25 (6 Dec 2026): session/set_model
-        // accepts a base model ID with no effort suffix and resolves it to
-        // the session's current variant itself, while IDs that are not in
-        // the catalog are rejected as "Unknown model ID". So the only
-        // fallback besides the exact requested ID is the base ID with a
-        // trailing effort suffix stripped; never construct suffixed IDs.
-        for (effort in listOf("-xhigh", "-medium", "-high", "-low", "-max")) {
-            if (raw.lowercase().endsWith(effort)) {
-                candidates.add(raw.dropLast(effort.length))
-                break
-            }
-        }
-        return candidates.filter { it.isNotBlank() }
+        return listOf(raw)
     }
 
     suspend fun executeAgyAcpTurn(
