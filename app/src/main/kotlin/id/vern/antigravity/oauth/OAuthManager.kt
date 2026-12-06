@@ -21,6 +21,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 
 data class UserInfoResult(
     val name: String?,
@@ -36,6 +37,7 @@ object OAuthManager {
     const val KEY_USER_NAME = "ag_user_name"
     const val KEY_USER_PICTURE = "ag_user_picture"
     const val KEY_USER_EMAIL = "ag_user_email"
+    const val KEY_INSTALLATION_UUID = "ag_installation_uuid"
 
     const val CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
     const val SCOPES = "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs https://www.googleapis.com/auth/aicode"
@@ -44,13 +46,13 @@ object OAuthManager {
     const val JETSKI_TOKEN_FILE_NAME = "jetski-standalone-oauth-token"
     const val TOKEN_FILE_NAME = CLI_TOKEN_FILE_NAME
     const val CALLBACK_PORT = 8085
-    const val JETSKI_STATE_CONTENT = """post_onboarding:  {
+    private fun buildJetskiStateContent(installationUuid: String): String = """post_onboarding:  {
   completed_steps:  POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME
   completed_steps:  POST_ONBOARDING_STEP_TYPE_USAGE_MODE
   completed_steps:  POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION
   completed_steps:  POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE
 }
-installation_uuid:  "9fc7cbce-f730-499f-b7eb-4aa982fc1cac"
+installation_uuid:  "$installationUuid"
 migrations:  {
   key:  3
   value:  MIGRATION_STATUS_COMPLETED
@@ -64,7 +66,15 @@ migrations:  {
   value:  MIGRATION_STATUS_COMPLETED
 }
 """
-    const val INSTALLATION_ID = "52dc9f7e-08b5-45e6-8c2d-9c8f615b773f"
+
+    private fun getOrCreateInstallationUuid(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_INSTALLATION_UUID, null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val generated = UUID.randomUUID().toString()
+        prefs.edit().putString(KEY_INSTALLATION_UUID, generated).apply()
+        return generated
+    }
 
     @Volatile
     private var lastTokenCheckTimeMs: Long = 0L
@@ -167,16 +177,22 @@ migrations:  {
 
             val content = try { best.readText(Charsets.UTF_8) } catch (e: Exception) { null }
             if (!content.isNullOrBlank()) {
+                val normalizedContent = normalizeTokenJson(content)
+                if (normalizedContent != content) {
+                    try {
+                        best.writeText(normalizedContent, Charsets.UTF_8)
+                    } catch (e: Exception) {}
+                }
                 val allTargets = targets.distinct()
                 val bestExpiry = parseTokenExpiryMs(best)
                 for (target in allTargets) {
                     if (target != best) {
                         try {
                             val targetExpiry = parseTokenExpiryMs(target)
-                            val needsUpdate = !target.exists() || target.length() == 0L || targetExpiry < bestExpiry || target.readText(Charsets.UTF_8) != content
+                            val needsUpdate = !target.exists() || target.length() == 0L || targetExpiry < bestExpiry || target.readText(Charsets.UTF_8) != normalizedContent
                             if (needsUpdate) {
                                 target.parentFile?.mkdirs()
-                                target.writeText(content, Charsets.UTF_8)
+                                target.writeText(normalizedContent, Charsets.UTF_8)
                             }
                         } catch (e: Exception) {}
                     }
@@ -189,21 +205,22 @@ migrations:  {
     }
 
     fun syncCompanionStateFiles(context: Context) {
+        val stateContent = buildJetskiStateContent(getOrCreateInstallationUuid(context))
         val dirs = getTargetDirs(context)
         for (dir in dirs) {
             try {
                 dir.mkdirs()
                 val jetskiState = File(dir, "jetski_state.pbtxt")
                 if (!jetskiState.exists() || jetskiState.length() == 0L) {
-                    jetskiState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
+                    jetskiState.writeText(stateContent, Charsets.UTF_8)
                 }
                 val agyState = File(dir, "antigravity_state.pbtxt")
                 if (!agyState.exists() || agyState.length() == 0L) {
-                    agyState.writeText(JETSKI_STATE_CONTENT, Charsets.UTF_8)
+                    agyState.writeText(stateContent, Charsets.UTF_8)
                 }
                 val idFile = File(dir, "installation_id")
                 if (!idFile.exists() || idFile.length() == 0L) {
-                    idFile.writeText(INSTALLATION_ID, Charsets.UTF_8)
+                    idFile.writeText(getOrCreateInstallationUuid(context), Charsets.UTF_8)
                 }
             } catch (e: Exception) {}
         }
@@ -493,13 +510,65 @@ migrations:  {
         return ok
     }
 
+    private fun extractEmailFromIdToken(idToken: String?): String? {
+        if (idToken.isNullOrBlank()) return null
+        return try {
+            val parts = idToken.split(".")
+            if (parts.size < 2) return null
+            val payloadStr = String(
+                Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING),
+                StandardCharsets.UTF_8
+            )
+            JSONObject(payloadStr).optString("email").takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Single normalization point for every token payload written to disk.
+     * Ensures the top level carries "auth_method": "consumer" and
+     * "id_token_email" (email claim of the payload's id_token, "" when the
+     * id_token is absent or cannot be decoded), matching the payload shape
+     * written by the login/refresh paths. Idempotent: values already present
+     * are never overwritten, and an already-normalized payload is returned
+     * unchanged.
+     */
+    fun normalizeTokenJson(tokenJson: String): String {
+        val root = try {
+            JSONObject(tokenJson)
+        } catch (e: Exception) {
+            return tokenJson
+        }
+        var modified = false
+
+        if (root.optString("auth_method").isBlank()) {
+            root.put("auth_method", "consumer")
+            modified = true
+        }
+
+        if (root.optString("id_token_email").isBlank()) {
+            val tokenObj = root.optJSONObject("token")
+            val idToken = when {
+                root.optString("id_token").isNotBlank() -> root.optString("id_token")
+                tokenObj != null && tokenObj.optString("id_token").isNotBlank() -> tokenObj.optString("id_token")
+                else -> null
+            }
+            root.put("id_token_email", extractEmailFromIdToken(idToken) ?: "")
+            modified = true
+        }
+
+        return if (modified) root.toString(2) else tokenJson
+    }
+
     fun writeRawTokenJson(context: Context, tokenJson: String) {
         invalidateCache()
+        val normalizedJson = normalizeTokenJson(tokenJson)
         val allTargets = getAllTokenTargets(context).toMutableList()
         for (target in allTargets.distinct()) {
             try {
                 target.parentFile?.mkdirs()
-                target.writeText(tokenJson, Charsets.UTF_8)
+                target.writeText(normalizedJson, Charsets.UTF_8)
             } catch (e: Exception) {}
         }
         syncCompanionStateFiles(context)
@@ -511,10 +580,11 @@ migrations:  {
     fun saveTokenJson(context: Context, tokenJson: String) {
         invalidateCache()
         val allTargets = getAllTokenTargets(context).toMutableList()
-        val profile = parseProfileFromTokenJson(tokenJson)
+        val normalizedJson = normalizeTokenJson(tokenJson)
+        val profile = parseProfileFromTokenJson(normalizedJson)
 
         val finalJsonStr = try {
-            val json = JSONObject(tokenJson)
+            val json = JSONObject(normalizedJson)
             var modified = false
             if (!profile.name.isNullOrBlank() && !json.has("name")) {
                 json.put("name", profile.name)
@@ -524,9 +594,9 @@ migrations:  {
                 json.put("picture", profile.picture)
                 modified = true
             }
-            if (modified) json.toString(2) else tokenJson
+            if (modified) json.toString(2) else normalizedJson
         } catch (e: Exception) {
-            tokenJson
+            normalizedJson
         }
 
         for (target in allTargets.distinct()) {
