@@ -6,6 +6,7 @@ import id.vern.antigravity.gateway.GatewayTokenStore
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
+import id.vern.antigravity.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -959,6 +960,18 @@ object EngineExecutor {
                 val sessionResult = sessionResp.optJSONObject("result")
                 val candidates = resolveAcpModelCandidates(cliModelId, thinkingEffort, sessionResult)
                 if (candidates.isEmpty()) {
+                    if (AuthModeStore.isGeminiKeyMode(context)) {
+                        val sessionModelIds = mutableListOf<String>()
+                        val availArr = sessionResult?.optJSONObject("models")?.optJSONArray("availableModels")
+                        if (availArr != null) {
+                            for (i in 0 until availArr.length()) {
+                                val id = availArr.optJSONObject(i)?.optString("modelId")?.trim().orEmpty()
+                                if (id.isNotEmpty()) sessionModelIds.add(id)
+                            }
+                        }
+                        AppLogger.d("EngineExecutor", "ACP catalog has no candidate for Gemini key mode model $cliModelId; session availableModels=$sessionModelIds; falling back to the print path")
+                        return@withContext ACP_UNAVAILABLE
+                    }
                     onOutputLine("No verified ACP model candidate matches the selected model: $cliModelId", true)
                     return@withContext 1
                 }
