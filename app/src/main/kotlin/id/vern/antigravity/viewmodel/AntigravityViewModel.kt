@@ -202,6 +202,7 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_ENABLE_CREDIT_OVERAGES = "ag_enable_credit_overages"
         const val KEY_USER_PROJECTS = "ag_user_projects"
         const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
+        const val KEY_CLI_SESSION_MAP = "ag_cli_session_map"
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
@@ -332,7 +333,47 @@ class AntigravityViewModel : ViewModel() {
 
     private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    private fun persistCliSessionMap(context: Context) {
+        try {
+            val json = JSONObject()
+            for ((convId, cliSessionId) in convIdToCliSessionId) {
+                json.put(convId, cliSessionId)
+            }
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CLI_SESSION_MAP, json.toString())
+                .apply()
+        } catch (e: Exception) {}
+    }
+
+    private fun loadPersistedCliSessionMap(context: Context) {
+        try {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CLI_SESSION_MAP, null) ?: return
+            val json = JSONObject(raw)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val convId = keys.next()
+                val cliSessionId = json.optString(convId)
+                if (cliSessionId.isNotBlank()) {
+                    convIdToCliSessionId[convId] = cliSessionId
+                }
+            }
+        } catch (e: Exception) {}
+    }
+
+    private fun removePersistedCliSessionMapping(convId: String) {
+        if (convIdToCliSessionId.remove(convId) != null) {
+            try {
+                persistCliSessionMap(AntigravityApp.instance)
+            } catch (e: Exception) {}
+        }
+    }
+
     init {
+        try {
+            loadPersistedCliSessionMap(AntigravityApp.instance)
+        } catch (e: Exception) {}
         AppLogger.setHandler { tag, message, isError ->
             val entry = ExecutionLogEntry(
                 tag = tag,
@@ -373,7 +414,7 @@ class AntigravityViewModel : ViewModel() {
     private val mutableSetupProgress = MutableStateFlow(0f)
     val setupProgress: StateFlow<Float> = mutableSetupProgress.asStateFlow()
 
-    private val mutableBootStatusText = MutableStateFlow("Initializing Antigravity...")
+    private val mutableBootStatusText = MutableStateFlow(AntigravityApp.instance.getString(R.string.splash_status_initializing))
     val bootStatusText: StateFlow<String> = mutableBootStatusText.asStateFlow()
 
     private val mutableBootError = MutableStateFlow<String?>(null)
@@ -531,7 +572,7 @@ class AntigravityViewModel : ViewModel() {
                     mutableQuotaErrorMessage.value = context.getString(R.string.quota_models_load_failed)
                 }
             } catch (e: Exception) {
-                mutableQuotaErrorMessage.value = e.localizedMessage ?: "Network error fetching quota."
+                mutableQuotaErrorMessage.value = e.localizedMessage ?: context.getString(R.string.quota_network_error)
             } finally {
                 mutableIsQuotaLoading.value = false
             }
@@ -854,7 +895,7 @@ class AntigravityViewModel : ViewModel() {
                 conversationLiveMessages[summary.id] = resolved
                 mutableChatMessages.value = resolved
                 mutableIsExecuting.value = executingConversations[summary.id] == true
-                mutableActiveWorkingStatus.value = if (mutableIsExecuting.value) "Working" else null
+                mutableActiveWorkingStatus.value = if (mutableIsExecuting.value) context.getString(R.string.chat_status_working) else null
             },
             onLog = ::addLog
         )
@@ -876,7 +917,8 @@ class AntigravityViewModel : ViewModel() {
         )
     fun togglePinConversation(summaryId: String? = null, context: Context? = null): Boolean =
         conversationManagerDelegate.togglePinConversation(summaryId, context, ::addLog)
-    fun deleteConversation(id: String) =
+    fun deleteConversation(id: String) {
+        removePersistedCliSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = null,
             id = id,
@@ -887,7 +929,9 @@ class AntigravityViewModel : ViewModel() {
             },
             onLog = ::addLog
         )
-    fun deleteConversation(context: Context, id: String) =
+    }
+    fun deleteConversation(context: Context, id: String) {
+        removePersistedCliSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = context,
             id = id,
@@ -898,7 +942,9 @@ class AntigravityViewModel : ViewModel() {
             },
             onLog = ::addLog
         )
-    fun deleteCurrentConversation(context: Context) =
+    }
+    fun deleteCurrentConversation(context: Context) {
+        activeConversationId.value?.let { removePersistedCliSessionMapping(it) }
         conversationManagerDelegate.deleteCurrentConversation(
             context = context,
             onNextSummaryLoaded = { loadConversation(context, it) },
@@ -908,6 +954,7 @@ class AntigravityViewModel : ViewModel() {
             },
             onLog = ::addLog
         )
+    }
     fun archiveConversation(context: Context? = null) =
         conversationManagerDelegate.archiveConversation(context, mutableChatMessages.value, workspacePath.value)
 
@@ -1080,7 +1127,7 @@ class AntigravityViewModel : ViewModel() {
             mutableSetupProgress.value = 0.05f
             loadPreferences(context)
 
-            mutableBootStatusText.value = "Checking Linux userspace bootstrap..."
+            mutableBootStatusText.value = context.getString(R.string.splash_status_checking_bootstrap)
             addLog("Boot", "Checking Linux userspace installation...")
 
             val installOk = BootstrapInstaller.installIfNeeded(context) { step, progress ->
@@ -1092,8 +1139,8 @@ class AntigravityViewModel : ViewModel() {
             if (!installOk) {
                 val detail = BootstrapInstaller.lastStackTrace
                     ?: BootstrapInstaller.lastError
-                    ?: "Failed to extract bootstrap. Please ensure device internal storage is sufficient."
-                mutableBootError.value = BootstrapInstaller.lastError ?: "Failed to extract Linux bootstrap & engine."
+                    ?: context.getString(R.string.splash_error_bootstrap_extract_detail)
+                mutableBootError.value = BootstrapInstaller.lastError ?: context.getString(R.string.splash_error_bootstrap_extract)
                 mutableBootErrorDetail.value = detail
                 addLog("Boot", "Bootstrap installation failed: $detail", isError = true)
                 mutableIsBooting.value = false
@@ -1101,13 +1148,13 @@ class AntigravityViewModel : ViewModel() {
             }
 
             mutableSetupProgress.value = 0.90f
-            mutableBootStatusText.value = "Starting Antigravity Core Service..."
+            mutableBootStatusText.value = context.getString(R.string.splash_status_starting_core_service)
             addLog("Boot", "Launching CoreServerService (port 45158 & 45161)...")
             startCoreService(context)
 
             delay(1000)
             mutableSetupProgress.value = 1.0f
-            mutableBootStatusText.value = "Antigravity ready"
+            mutableBootStatusText.value = context.getString(R.string.splash_status_ready)
             addLog("Boot", "Antigravity ready")
             mutableIsBooting.value = false
             onReady()
@@ -1164,7 +1211,7 @@ class AntigravityViewModel : ViewModel() {
                 val logFile = File(logDir, "execution_${System.currentTimeMillis()}.log")
                 val logText = logs.joinToString("\n") { "[${it.formattedTime}] [${it.tag}] ${it.message}" }
                 logFile.writeText(logText, Charsets.UTF_8)
-                Toast.makeText(context, "Logs exported: ${logFile.name}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, context.getString(R.string.vm_logs_exported, logFile.name), Toast.LENGTH_SHORT).show()
                 addLog("Log", "Exported logs to ${logFile.absolutePath}")
             } catch (e: Exception) {
                 addLog("Log", "Failed to export logs: ${e.message}", isError = true)
@@ -1421,7 +1468,7 @@ class AntigravityViewModel : ViewModel() {
                     SlashAction(
                         cmd = it.name.lowercase().trimStart('/'),
                         descText = it.description.ifBlank { null },
-                        category = if (it.isBuiltIn) "Built-in Skill" else "Skill"
+                        category = if (it.isBuiltIn) context.getString(R.string.slash_category_builtin_skill) else context.getString(R.string.slash_category_skill)
                     )
                 }
 
@@ -1458,7 +1505,7 @@ class AntigravityViewModel : ViewModel() {
             } catch (e: Exception) {
                 try {
                     val fallbackSkills = getInstalledSkills(context).map {
-                        SlashAction(it.name.lowercase().trimStart('/'), it.description.ifBlank { null }, "Skill")
+                        SlashAction(it.name.lowercase().trimStart('/'), it.description.ifBlank { null }, context.getString(R.string.slash_category_skill))
                     }
                     mutableSlashActions.value = mergeDynamicSlashActions(
                         systemCommands = SYSTEM_SLASH_COMMANDS,
@@ -1495,12 +1542,12 @@ class AntigravityViewModel : ViewModel() {
                     val name = f.nameWithoutExtension.lowercase()
                     if (!seen.contains(name)) {
                         seen.add(name)
-                        var desc = "Workflow from ${f.name}"
+                        var desc = context.getString(R.string.slash_workflow_from, f.name)
                         try {
                             val firstLine = f.readLines().firstOrNull { it.isNotBlank() && !it.startsWith("---") && !it.startsWith("#") }
                             if (!firstLine.isNullOrBlank()) desc = firstLine.trim()
                         } catch (e: Exception) {}
-                        list.add(SlashAction(name, desc, "Workflow"))
+                        list.add(SlashAction(name, desc, context.getString(R.string.slash_category_workflow)))
                     }
                 }
             }
@@ -1690,7 +1737,7 @@ class AntigravityViewModel : ViewModel() {
                     if (msg.status == MessageStatus.SENDING) {
                         msg.copy(
                             status = MessageStatus.SENT,
-                            content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            content = if (msg.content.isBlank()) AntigravityApp.instance.getString(R.string.chat_generation_stopped_by_user) else "${msg.content}\n\n" + AntigravityApp.instance.getString(R.string.chat_stopped_by_user_marker),
                             thinking = null
                         )
                     } else msg
@@ -1707,7 +1754,7 @@ class AntigravityViewModel : ViewModel() {
                     if (msg.status == MessageStatus.SENDING) {
                         msg.copy(
                             status = MessageStatus.SENT,
-                            content = if (msg.content.isBlank()) "[Generation stopped by user]" else "${msg.content}\n\n*[Stopped by user]*",
+                            content = if (msg.content.isBlank()) AntigravityApp.instance.getString(R.string.chat_generation_stopped_by_user) else "${msg.content}\n\n" + AntigravityApp.instance.getString(R.string.chat_stopped_by_user_marker),
                             thinking = null
                         )
                     } else msg
@@ -1773,7 +1820,7 @@ class AntigravityViewModel : ViewModel() {
             executingConversations[convId] = true
             if (activeConversationId.value == convId) {
                 mutableIsExecuting.value = true
-                mutableActiveWorkingStatus.value = "Working"
+                mutableActiveWorkingStatus.value = context.getString(R.string.chat_status_working)
             }
             val turnStartTime = System.currentTimeMillis()
 
@@ -1801,7 +1848,7 @@ class AntigravityViewModel : ViewModel() {
                     updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
-                                msg.copy(commandRun = cmd, thinking = "Executing command in Linux shell...")
+                                msg.copy(commandRun = cmd, thinking = context.getString(R.string.chat_executing_command_shell))
                             } else msg
                         }
                     }
@@ -1996,6 +2043,7 @@ class AntigravityViewModel : ViewModel() {
                                 if (detectedConv.isNotBlank() && activeCliConvId != detectedConv) {
                                     activeCliConvId = detectedConv
                                     convIdToCliSessionId[convId] = detectedConv
+                                    persistCliSessionMap(context)
                                     addLog("Agent", "Linked conversation session: $detectedConv")
                                 }
 
@@ -2054,7 +2102,7 @@ class AntigravityViewModel : ViewModel() {
                                                             action.isNotBlank() -> action
                                                             summary.isNotBlank() -> summary
                                                             cleanCmd.isNotBlank() -> cleanCmd
-                                                            else -> "Command"
+                                                            else -> context.getString(R.string.chat_step_command_fallback)
                                                         }
                                                         stepFilePath = null
                                                         stepLines = null
@@ -2297,7 +2345,7 @@ class AntigravityViewModel : ViewModel() {
                                                 val thoughtStep = AgentExecutionStep(
                                                     id = "step_live_thought_${assistantMsgId}_${thoughtSeq}",
                                                     kind = AgentStepKind.THOUGHT,
-                                                    title = "Thought",
+                                                    title = context.getString(R.string.chat_step_thought),
                                                     detail = thoughtText,
                                                     durationSeconds = duration,
                                                     isCompleted = isDone
@@ -2521,7 +2569,7 @@ class AntigravityViewModel : ViewModel() {
                             val thoughtStep = AgentExecutionStep(
                                 id = "step_thought_final",
                                 kind = AgentStepKind.THOUGHT,
-                                title = "Thought",
+                                title = context.getString(R.string.chat_step_thought),
                                 detail = finalThinking,
                                 durationSeconds = elapsedSec.toInt(),
                                 isCompleted = true
@@ -2535,7 +2583,7 @@ class AntigravityViewModel : ViewModel() {
                             AgentExecutionStep(
                                 id = "step_thought_final",
                                 kind = AgentStepKind.THOUGHT,
-                                title = "Thought",
+                                title = context.getString(R.string.chat_step_thought),
                                 detail = finalThinking,
                                 durationSeconds = elapsedSec.toInt(),
                                 isCompleted = true
@@ -2570,9 +2618,9 @@ class AntigravityViewModel : ViewModel() {
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
                                 val summaryParts = mutableListOf<String>()
-                                if (finalSteps.any { it.kind == AgentStepKind.ANALYZED }) summaryParts.add("Explored file")
-                                if (finalSteps.any { it.kind == AgentStepKind.COMMAND }) summaryParts.add("ran commands")
-                                if (finalSteps.any { it.kind == AgentStepKind.EDITED } || (turnChanges != null && turnChanges.totalFiles > 0)) summaryParts.add("edited file")
+                                if (finalSteps.any { it.kind == AgentStepKind.ANALYZED }) summaryParts.add(context.getString(R.string.chat_action_explored_file))
+                                if (finalSteps.any { it.kind == AgentStepKind.COMMAND }) summaryParts.add(context.getString(R.string.chat_action_ran_commands))
+                                if (finalSteps.any { it.kind == AgentStepKind.EDITED } || (turnChanges != null && turnChanges.totalFiles > 0)) summaryParts.add(context.getString(R.string.chat_action_edited_file))
                                 val actSummary = if (summaryParts.isNotEmpty()) summaryParts.joinToString(", ") else null
 
                                 msg.copy(
@@ -2616,7 +2664,7 @@ class AntigravityViewModel : ViewModel() {
                         list.filter { it.id != assistantMsgId || it.content.isNotBlank() }
                     }
                 } else {
-                    val errorMsg = "Execution error: ${e.message}"
+                    val errorMsg = context.getString(R.string.chat_execution_error, e.message ?: "")
                     updateConvMessages(convId) { list ->
                         list.map { msg ->
                             if (msg.id == assistantMsgId) {
@@ -2761,7 +2809,7 @@ class AntigravityViewModel : ViewModel() {
                 totalAdd += add
                 totalDel += del
                 val st = statusMap[path] ?: "M"
-                val diffContent = diffsMap[path] ?: "[File modified (${add} additions, ${del} deletions)]"
+                val diffContent = diffsMap[path] ?: context.getString(R.string.chat_diff_file_modified, add, del)
                 fileList.add(
                     ChangedFileDetail(
                         name = path.substringAfterLast('/'),
@@ -2776,7 +2824,7 @@ class AntigravityViewModel : ViewModel() {
 
             for ((path, st) in statusMap) {
                 if (fileList.none { it.relativePath == path }) {
-                    val diffContent = diffsMap[path] ?: if (st == "A") "[New file created]" else "[File deleted]"
+                    val diffContent = diffsMap[path] ?: if (st == "A") context.getString(R.string.chat_diff_new_file_created) else context.getString(R.string.chat_diff_file_deleted)
                     fileList.add(
                         ChangedFileDetail(
                             name = path.substringAfterLast('/'),
