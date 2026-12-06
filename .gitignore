@@ -1,0 +1,21 @@
+# Signing keys
+*.jks
+*.keystore
+
+# Local build configuration
+local.properties
+gradle-local.properties
+
+# Environment files
+.env
+.env.*
+
+# OAuth tokens and account data
+antigravity-oauth-token
+accounts_store.json
+.antigravity_endpoint
+
+# Secrets and private keys
+*secret*.json
+*.key
+*private*.pem
