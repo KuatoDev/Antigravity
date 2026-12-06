@@ -405,6 +405,7 @@ object EngineExecutor {
     }
 
     private const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
+    private const val STREAM_PROCESS_TIMEOUT_MS = 30L * 60L * 1000L
     private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
 
     fun isAgyRunning(conversationId: String? = null): Boolean {
@@ -484,12 +485,28 @@ object EngineExecutor {
             stdoutThread.start()
             stderrThread.start()
 
-            val exitCode = try {
-                process.waitFor()
+            val finished = try {
+                process.waitFor(STREAM_PROCESS_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (e: Exception) {
-                -1
+                false
             } finally {
                 try { process.outputStream.close() } catch (e: Exception) {}
+            }
+
+            val exitCode = if (finished) {
+                try { process.exitValue() } catch (e: Exception) { -1 }
+            } else {
+                try { process.destroy() } catch (e: Exception) {}
+                val exited = try {
+                    process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                    false
+                }
+                if (!exited) {
+                    try { process.destroyForcibly() } catch (e: Exception) {}
+                }
+                onOutputLine("Process timed out after ${STREAM_PROCESS_TIMEOUT_MS / 60000} minutes and was terminated", true)
+                -1
             }
 
             try { stdoutThread.join(1000) } catch (e: Exception) {}
