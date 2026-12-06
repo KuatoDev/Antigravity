@@ -96,8 +96,11 @@ data class DisplayAiModel(
         // Reasoning is bound to the model: an effort resolves only to the
         // exact catalog variant registered for it in effortCliIds. There is
         // no substitute variant: an effort this family does not offer
-        // resolves to null, never to another effort's model ID.
+        // resolves to null, never to another effort's model ID. A family
+        // with no effort variants at all has a single model ID, and that ID
+        // applies to any effort selection.
         if (effort.isNullOrBlank()) return cliId
+        if (effortCliIds.isEmpty()) return cliId
         return effortCliIds.entries.firstOrNull { it.key.equals(effort, ignoreCase = true) }?.value
     }
 }
