@@ -439,11 +439,7 @@ fun MainSettingsPage(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .clickable {
-                    if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
-                        onNavigateTo(SettingsPage.ACCOUNT)
-                    } else {
-                        viewModel.startGoogleSignIn(context)
-                    }
+                    onNavigateTo(SettingsPage.ACCOUNT)
                 }
                 .padding(horizontal = 4.dp, vertical = 8.dp)
         ) {

@@ -1217,12 +1217,8 @@ fun ChatScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 scope.launch { drawerState.close() }
-                                if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
-                                    settingsInitialPage = SettingsPage.ACCOUNT
-                                    showSettingsBottomSheet = true
-                                } else {
-                                    viewModel.startGoogleSignIn(context)
-                                }
+                                settingsInitialPage = SettingsPage.ACCOUNT
+                                showSettingsBottomSheet = true
                             }
                     ) {
                         Row(
