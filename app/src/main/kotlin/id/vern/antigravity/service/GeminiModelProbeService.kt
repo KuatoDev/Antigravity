@@ -41,6 +41,15 @@ data class ProbeEntry(
     }
 }
 
+// Progress of a probe sweep, exposed to the UI so the picker and
+// Usage can show what is being checked right now.
+data class ModelProbeSweepState(
+    val sweeping: Boolean = false,
+    val checked: Int = 0,
+    val total: Int = 0,
+    val currentModelId: String? = null
+)
+
 object GeminiModelProbeService {
     private const val TAG = "GeminiModelProbe"
     private const val PREFS_NAME = "gemini_model_probe_prefs"
@@ -48,7 +57,6 @@ object GeminiModelProbeService {
     private const val KEY_VERDICTS_JSON = "probe_verdicts_json"
     private const val GENERATE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val PROBE_DELAY_MS = 1200L
-    private const val MAX_PROBES_PER_CYCLE = 8
     private const val UNKNOWN_RETRY_AFTER_MS = 60L * 60L * 1000L
 
     private fun keyFingerprint(apiKey: String): String {
@@ -173,7 +181,8 @@ object GeminiModelProbeService {
         val quotaKind: String? = null,
         val quotaWindow: String? = null,
         val quotaLimit: Long? = null,
-        val quotaMetric: String? = null
+        val quotaMetric: String? = null,
+        val projectLevelThrottled: Boolean = false
     )
 
     private fun entryFromOutcome(outcome: ProbeOutcome, probedAt: Long): ProbeEntry {
@@ -194,6 +203,28 @@ object GeminiModelProbeService {
     // for chat, not merely busy. Any other 429 stays UNKNOWN.
     private fun hasZeroQuotaLimit(errBody: String): Boolean {
         return Regex("limit:\\s*0([,}\\s])", RegexOption.IGNORE_CASE).containsMatchIn(errBody)
+    }
+
+    // True when a 429 body names a quota that is not model specific:
+    // the sweep itself is being throttled at the project level, not
+    // one model hitting its own limit. A body with no quota info is
+    // treated as model specific (the sweep continues).
+    private fun isProjectLevelQuotaFailure(errBody: String): Boolean {
+        try {
+            val error = JSONObject(errBody).optJSONObject("error")
+            val details = error?.optJSONArray("details") ?: return false
+            for (i in 0 until details.length()) {
+                val detail = details.optJSONObject(i) ?: continue
+                if (!detail.optString("@type").contains("QuotaFailure", ignoreCase = true)) continue
+                val violations = detail.optJSONArray("violations") ?: continue
+                for (j in 0 until violations.length()) {
+                    val quotaId = violations.optJSONObject(j)?.optString("quotaId", "") ?: ""
+                    if (quotaId.isNotBlank() && !quotaId.contains("PerModel", ignoreCase = true)) return true
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return false
     }
 
     private data class QuotaDetails(
@@ -330,6 +361,7 @@ object GeminiModelProbeService {
             conn.disconnect()
             val retrySeconds = if (code == 429) parseRetryDelaySeconds(errBody) else null
             val quotaDetails = if (code == 429) parseQuotaDetails(errBody) else null
+            val projectThrottled = if (code == 429) isProjectLevelQuotaFailure(errBody) else false
             val verdict = when {
                 code == 404 -> ModelChatVerdict.NOT_CHAT
                 code == 400 && (errBody.contains("API_KEY_INVALID", ignoreCase = true) || errBody.contains("API key not valid", ignoreCase = true)) -> ModelChatVerdict.UNKNOWN
@@ -337,7 +369,7 @@ object GeminiModelProbeService {
                 code == 429 && hasZeroQuotaLimit(errBody) -> ModelChatVerdict.NOT_CHAT
                 else -> ModelChatVerdict.UNKNOWN
             }
-            ProbeOutcome(verdict, code, retrySeconds, quotaDetails?.kind, quotaDetails?.window, quotaDetails?.limit, quotaDetails?.metric)
+            ProbeOutcome(verdict, code, retrySeconds, quotaDetails?.kind, quotaDetails?.window, quotaDetails?.limit, quotaDetails?.metric, projectLevelThrottled = projectThrottled)
         } catch (e: Exception) {
             ProbeOutcome(ModelChatVerdict.UNKNOWN, null)
         }
@@ -347,6 +379,7 @@ object GeminiModelProbeService {
         context: Context,
         models: List<CliModel>,
         prioritizeId: String? = null,
+        onProgress: (checked: Int, total: Int, currentModelId: String?) -> Unit = { _, _, _ -> },
         onVerdict: (String, ModelChatVerdict) -> Unit
     ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -361,19 +394,36 @@ object GeminiModelProbeService {
                 (model.cliId == prioritizeId && entry != null &&
                     now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS)
         }.sortedByDescending { it.cliId == prioritizeId }
-            .take(MAX_PROBES_PER_CYCLE)
+        // No per-cycle cap: the sweep covers every due model. A
+        // per-model 429 is that model's verdict — recorded, then the
+        // sweep moves on. Only a burst of project-level throttling
+        // (repeated 429s whose quota is not model specific) stops
+        // this cycle; the models still due keep no verdict, so the
+        // next trigger resumes them.
+        val total = pending.size
+        var checked = 0
+        var consecutiveProject429 = 0
+        onProgress(0, total, null)
         for ((index, model) in pending.withIndex()) {
             if (index > 0) delay(PROBE_DELAY_MS)
+            onProgress(checked, total, model.cliId)
             val outcome = probeModelWithCode(context, model.cliId)
             val entries = readEntries(context)
             entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
             writeEntries(context, entries)
             onVerdict(model.cliId, outcome.verdict)
             Log.d(TAG, "Probe ${model.cliId}: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
-            if (outcome.httpCode == 429) {
-                Log.d(TAG, "Probe stopped for this cycle: rate limited (429)")
-                break
+            checked++
+            if (outcome.httpCode == 429 && outcome.projectLevelThrottled) {
+                consecutiveProject429++
+                if (consecutiveProject429 >= 2) {
+                    Log.d(TAG, "Probe backing off: project-level quota throttle; ${total - checked} due models resume on next trigger")
+                    break
+                }
+            } else {
+                consecutiveProject429 = 0
             }
         }
+        onProgress(checked, total, null)
     }
 }

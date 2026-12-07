@@ -193,6 +193,7 @@ fun ChatScreen(
     val codeAssistTier by viewModel.codeAssistTier.collectAsStateWithLifecycle()
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
     val modelProbeEntries by viewModel.modelProbeEntries.collectAsStateWithLifecycle()
+    val modelProbeSweepState by viewModel.modelProbeSweepState.collectAsStateWithLifecycle()
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
     val queuedMessages by viewModel.queuedMessages.collectAsStateWithLifecycle()
     val runningTasks by viewModel.runningTasks.collectAsStateWithLifecycle()
@@ -1906,6 +1907,7 @@ fun ChatScreen(
             codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
             cliModels = cliModels,
             probeEntries = modelProbeEntries,
+            sweepState = modelProbeSweepState,
             isKeyMode = AuthModeStore.isGeminiKeyMode(context),
             formatRetryDuration = { seconds -> viewModel.formatRetryDuration(context, seconds) },
             quotaLabel = { entry -> viewModel.quotaLabel(context, entry) },

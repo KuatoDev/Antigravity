@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -74,6 +75,7 @@ import id.vern.antigravity.data.UserQuotaSummary
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.service.ModelChatVerdict
+import id.vern.antigravity.service.ModelProbeSweepState
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
@@ -215,6 +217,7 @@ fun ModelSelectorDialog(
     codeAssistTier: CodeAssistTier? = null,
     cliModels: List<CliModel> = emptyList(),
     probeEntries: Map<String, ProbeEntry> = emptyMap(),
+    sweepState: ModelProbeSweepState = ModelProbeSweepState(),
     isKeyMode: Boolean = false,
     formatRetryDuration: ((Long) -> String)? = null,
     quotaLabel: ((ProbeEntry) -> String)? = null,
@@ -227,7 +230,7 @@ fun ModelSelectorDialog(
     var showUsageDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val displayedModels = remember(cliModels, probeEntries) {
+    val displayedModels = remember(cliModels, probeEntries, selectedThinking, isKeyMode) {
         cliModels
             .filter { model ->
                 // NOT_CHAT stays hidden. A 429 model stays visible but
@@ -236,6 +239,16 @@ fun ModelSelectorDialog(
                 probeEntries[model.cliId]?.verdict != ModelChatVerdict.NOT_CHAT
             }
             .toDisplayAiModels()
+            .filter { display ->
+                // Key mode only: a family appears only once its probe
+                // has landed for the selected effort — Available
+                // appears at once, Limited appears disabled, and
+                // families not yet swept do not appear at all.
+                // OAuth lists everything as before.
+                if (!isKeyMode) return@filter true
+                val lookupId = display.cliIdFor(selectedThinking) ?: display.cliId
+                lookupId != null && probeEntries.containsKey(lookupId)
+            }
     }
 
     ModalBottomSheet(
@@ -297,6 +310,33 @@ fun ModelSelectorDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                // Key mode only: while the sweep runs, show what has
+                // been checked so far. The list below fills in live
+                // as probes land; the line goes away when the sweep
+                // finishes.
+                if (isKeyMode && sweepState.sweeping) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.model_probe_checking_progress,
+                                sweepState.checked,
+                                sweepState.total
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
                 Column(
                     modifier = Modifier

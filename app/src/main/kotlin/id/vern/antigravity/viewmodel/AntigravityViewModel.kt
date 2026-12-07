@@ -51,6 +51,7 @@ import id.vern.antigravity.service.CliSettingsService
 import id.vern.antigravity.service.GeminiApiModelsService
 import id.vern.antigravity.service.GeminiModelProbeService
 import id.vern.antigravity.service.ModelChatVerdict
+import id.vern.antigravity.service.ModelProbeSweepState
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.ConversationTitleGenerator
@@ -499,6 +500,9 @@ class AntigravityViewModel : ViewModel() {
     private val mutableModelProbeEntries = MutableStateFlow<Map<String, ProbeEntry>>(emptyMap())
     val modelProbeEntries: StateFlow<Map<String, ProbeEntry>> = mutableModelProbeEntries.asStateFlow()
 
+    private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
+    val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
+
     private var modelProbeJob: Job? = null
 
     fun refreshCliModels(context: Context, force: Boolean = false) {
@@ -559,11 +563,20 @@ class AntigravityViewModel : ViewModel() {
     private fun startModelProbe(context: Context, models: List<CliModel>) {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
-        modelProbeJob = viewModelScope.launch {
+        val launchedJob = viewModelScope.launch {
+            mutableModelProbeSweepState.value = ModelProbeSweepState(sweeping = true)
             GeminiModelProbeService.probeUncachedModels(
                 context,
                 models,
-                prioritizeId = selectedModelCliId.value
+                prioritizeId = selectedModelCliId.value,
+                onProgress = { checked, total, currentModelId ->
+                    mutableModelProbeSweepState.value = ModelProbeSweepState(
+                        sweeping = true,
+                        checked = checked,
+                        total = total,
+                        currentModelId = currentModelId
+                    )
+                }
             ) { probedId, verdict ->
                 val entries = GeminiModelProbeService.getEntries(context)
                 mutableModelProbeEntries.value = entries
@@ -587,6 +600,29 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
         }
+        modelProbeJob = launchedJob
+        launchedJob.invokeOnCompletion {
+            // Only the current job may clear the state: a newer sweep
+            // that cancelled this one owns the state now.
+            if (modelProbeJob === launchedJob) {
+                mutableModelProbeSweepState.value = mutableModelProbeSweepState.value.copy(
+                    sweeping = false,
+                    currentModelId = null
+                )
+            }
+        }
+    }
+
+    // Starts the probe sweep over the current catalog without fetching
+    // the catalog first, e.g. when Models & Usage opens while the
+    // fetch is throttled. Key mode only; a no-op when there is no
+    // catalog yet or a sweep is already running.
+    fun startModelProbeSweep(context: Context) {
+        if (!AuthModeStore.isGeminiKeyMode(context)) return
+        if (modelProbeJob?.isActive == true) return
+        val models = mutableCliModels.value
+        if (models.isEmpty()) return
+        startModelProbe(context, models)
     }
 
     fun setAuthMode(context: Context, mode: AuthMode) {

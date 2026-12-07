@@ -1734,11 +1734,13 @@ fun ModelsAndUsageSettingsPage(
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
     val modelProbeEntries by viewModel.modelProbeEntries.collectAsStateWithLifecycle()
+    val modelProbeSweepState by viewModel.modelProbeSweepState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit, userEmail) {
         if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
             viewModel.refreshUserQuota(context)
             viewModel.refreshCliModels(context)
+            viewModel.startModelProbeSweep(context)
         }
     }
 
@@ -1828,6 +1830,7 @@ fun ModelsAndUsageSettingsPage(
                     onClick = {
                         viewModel.refreshUserQuota(context)
                         viewModel.refreshCliModels(context)
+                        viewModel.startModelProbeSweep(context)
                         Toast.makeText(context, context.getString(R.string.settings_refreshing_quota_toast), Toast.LENGTH_SHORT).show()
                     }
                 ) {
@@ -2091,6 +2094,41 @@ fun ModelsAndUsageSettingsPage(
                     .groupBy { it.provider }
 
                 if (modelsByProvider.isNotEmpty()) {
+                    // Key mode only: the catalog model currently being
+                    // probed, for the live sweep indicator (progress
+                    // line + in-progress row). Resolved from the
+                    // catalog so the name matches the row's family.
+                    val currentSweepModel = if (isKeyMode) {
+                        modelProbeSweepState.currentModelId?.let { id ->
+                            cliModels.firstOrNull { it.cliId == id }
+                        }
+                    } else null
+                    // Key mode only: live sweep progress. The line
+                    // names the model being probed right now and the
+                    // checked count; it goes away when the sweep
+                    // finishes.
+                    if (isKeyMode && modelProbeSweepState.sweeping) {
+                        Text(
+                            text = if (currentSweepModel != null) {
+                                stringResource(
+                                    R.string.model_probe_checking_model,
+                                    currentSweepModel.displayName,
+                                    modelProbeSweepState.checked,
+                                    modelProbeSweepState.total
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.model_probe_checking_progress,
+                                    modelProbeSweepState.checked,
+                                    modelProbeSweepState.total
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
                     SettingsSectionTitle(title = stringResource(R.string.settings_section_models_providers))
                     SettingsCard {
                         Column(modifier = Modifier.padding(14.dp)) {
@@ -2143,7 +2181,15 @@ fun ModelsAndUsageSettingsPage(
                                         // available.
                                         if (isKeyMode) {
                                             val probeEntry = modelProbeEntries[m.modelId]
-                                            if (probeEntry != null && probeEntry.httpCode == 429) {
+                                            if (currentSweepModel != null &&
+                                                (m.displayName == currentSweepModel.displayName || m.displayName == currentSweepModel.label)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else if (probeEntry != null && probeEntry.httpCode == 429) {
                                                 val limitText = probeEntry.quotaLimit?.let { limit ->
                                                     "${viewModel.quotaLabel(context, probeEntry)} · ${stringResource(R.string.model_quota_limit_value, limit)}"
                                                 } ?: viewModel.quotaLabel(context, probeEntry)
