@@ -285,6 +285,7 @@
     <string name="chat_expand_collapse">Toggle expand</string>
     <string name="chat_auth_required_error">Error: Google authentication required. Please sign in via the Google account dialog to start interacting with the AI agent.</string>
     <string name="chat_api_key_required_error">Error: A Gemini API key is required. Add your key in Settings → Account to start interacting with the AI agent.</string>
+    <string name="chat_model_not_for_chat_error">This model can\'t be used for chat with this account. Pick another model.</string>
     <string name="chat_task_completed">Task completed</string>
     <string name="chat_step_execution_finished">Initial step completed: %s. Awaiting further instructions.</string>
     <string name="chat_inspection_finished">Inspection completed. Awaiting further instructions.</string>
@@ -443,7 +444,6 @@
     <string name="daemon_task_status_disabled">Disabled</string>
 
     <string name="model_status_unavailable_account">Unavailable for this account</string>
-    <string name="model_status_not_for_chat">Not for chat</string>
     <string name="model_status_requires_ultra">Requires Ultra plan</string>
     <string name="model_toast_not_available">%1$s is not available for this account</string>
     <string name="model_switched_fallback">%1$s is not available for this account. Switched to %2$s.</string>

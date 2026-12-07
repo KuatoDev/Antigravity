@@ -92,6 +92,14 @@ object GeminiModelProbeService {
             .apply()
     }
 
+    suspend fun probeModel(context: Context, modelId: String): ModelChatVerdict = withContext(Dispatchers.IO) {
+        val outcome = probeModelWithCode(context, modelId)
+        val entries = readEntries(context)
+        entries[modelId] = outcome.verdict to System.currentTimeMillis()
+        writeEntries(context, entries)
+        outcome.verdict
+    }
+
     private data class ProbeOutcome(
         val verdict: ModelChatVerdict,
         val httpCode: Int?

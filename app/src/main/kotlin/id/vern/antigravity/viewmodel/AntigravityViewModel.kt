@@ -1953,7 +1953,54 @@ class AntigravityViewModel : ViewModel() {
             return
         }
 
+        if (!isShellCommand && AuthModeStore.isGeminiKeyMode(context)) {
+            val selectedId = selectedModelCliId.value
+            if (selectedId != null) {
+                val cachedVerdict = GeminiModelProbeService.getVerdicts(context)[selectedId]
+                    ?: ModelChatVerdict.UNKNOWN
+                if (cachedVerdict == ModelChatVerdict.NOT_CHAT) {
+                    blockSendForUnusableModel(context, convId)
+                    return
+                } else if (cachedVerdict == ModelChatVerdict.UNKNOWN) {
+                    val turnConvId = convId
+                    viewModelScope.launch {
+                        val verdict = GeminiModelProbeService.probeModel(context, selectedId)
+                        if (verdict == ModelChatVerdict.NOT_CHAT) {
+                            blockSendForUnusableModel(context, turnConvId)
+                        } else if (mutableIsExecuting.value) {
+                            queueMessage(content, currentAttachments)
+                        } else {
+                            executeAiTurn(context, effectiveContent, turnConvId, currentAttachments, autoTitleSeed)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
         executeAiTurn(context, effectiveContent, convId, currentAttachments, autoTitleSeed)
+    }
+
+    private fun blockSendForUnusableModel(context: Context, convId: String) {
+        val assistantMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = MessageRole.ASSISTANT,
+            content = context.getString(R.string.chat_model_not_for_chat_error),
+            status = MessageStatus.SENT,
+            thinking = null
+        )
+        val finalMessages = mutableChatMessages.value + assistantMsg
+        mutableChatMessages.value = finalMessages
+        conversationManagerDelegate.updateConversationHistoryDirect { list ->
+            list.map { if (it.id == convId) it.copy(messageCount = finalMessages.size) else it }
+        }
+        saveConversationHistory(context)
+        saveMessagesForConversation(context, convId, finalMessages)
+        settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
+        addLog("Model", "Blocked send: selected model is not usable for chat (probe)")
+        showModelSelector()
     }
 
     private val executionWakeLock = WakeLockHolder()

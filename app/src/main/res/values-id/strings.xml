@@ -285,6 +285,7 @@
     <string name="chat_expand_collapse">Beralih perluas</string>
     <string name="chat_auth_required_error">Error: Autentikasi Google diperlukan. Silakan login akun Google melalui dialog yang muncul untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_api_key_required_error">Error: Gemini API key diperlukan. Tambahkan key kamu di Pengaturan → Akun untuk mulai berinteraksi dengan AI.</string>
+    <string name="chat_model_not_for_chat_error">Model ini tidak bisa dipakai untuk chat dengan akun ini. Pilih model lain.</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>
@@ -443,7 +444,6 @@
     <string name="daemon_task_status_disabled">Nonaktif</string>
 
     <string name="model_status_unavailable_account">Tidak tersedia untuk akun ini</string>
-    <string name="model_status_not_for_chat">Bukan untuk chat</string>
     <string name="model_status_requires_ultra">Memerlukan tier Ultra</string>
     <string name="model_toast_not_available">%1$s tidak tersedia untuk akun ini</string>
     <string name="model_switched_fallback">%1$s tidak tersedia untuk akun ini. Dialihkan ke %2$s.</string>

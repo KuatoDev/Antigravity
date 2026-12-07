@@ -28,8 +28,7 @@ data class AvailableModelInfo(
     val remainingFraction: Double? = null,
     val resetTime: String? = null,
     val availability: ModelAvailability = ModelAvailability.UNKNOWN,
-    val groupName: String? = null,
-    val notForChat: Boolean = false
+    val groupName: String? = null
 ) {
     val percentage: Int? get() = remainingFraction?.let { kotlin.math.round(it * 100.0).toInt().coerceIn(0, 100) }
 

@@ -2035,6 +2035,7 @@ fun ModelsAndUsageSettingsPage(
                 if (cliModels.isNotEmpty()) {
                     cliModels
                         .filter { AgyModelsService.isRealAiModel(it.cliId, it.displayName) }
+                        .filter { modelProbeVerdicts[it.cliId] != ModelChatVerdict.NOT_CHAT }
                         .map { cli ->
                             val matchingAvail = availableModels.firstOrNull { avail ->
                                 avail.modelId.equals(cli.cliId, ignoreCase = true) ||
@@ -2062,8 +2063,7 @@ fun ModelsAndUsageSettingsPage(
                                 provider = cli.provider.ifBlank { AgyModelsService.providerForDisplayName(cli.displayName).ifBlank { "Google" } },
                                 remainingFraction = pct?.let { it / 100.0 },
                                 resetTime = resetT,
-                                availability = availStatus,
-                                notForChat = isKeyMode && modelProbeVerdicts[cli.cliId] == ModelChatVerdict.NOT_CHAT
+                                availability = availStatus
                             )
                         }
                 } else {
@@ -2123,14 +2123,7 @@ fun ModelsAndUsageSettingsPage(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                                         )
-                                        if (m.notForChat) {
-                                            Text(
-                                                text = stringResource(R.string.model_status_not_for_chat),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                            )
-                                        } else if (m.availability == ModelAvailability.UNAVAILABLE) {
+                                        if (m.availability == ModelAvailability.UNAVAILABLE) {
                                             Text(
                                                 text = stringResource(R.string.model_status_unavailable_account),
                                                 style = MaterialTheme.typography.labelSmall,
