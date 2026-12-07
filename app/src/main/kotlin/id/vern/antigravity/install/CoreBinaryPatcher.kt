@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 object CoreBinaryPatcher {
     private const val TAG = "CoreBinaryPatcher"
@@ -20,19 +22,37 @@ object CoreBinaryPatcher {
     private val RESOLV_TARGET = "/etc/resolv.conf".toByteArray(Charsets.US_ASCII)
     private val RESOLV_REPL = "etc//resolv.conf".toByteArray(Charsets.US_ASCII)
 
+    // UI-S7: the marker is a SHA-256 of the binary content, so a binary whose
+    // bytes changed (same size and mtime) is no longer mistaken for "patched".
+    private fun contentHash(binaryFile: File): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            binaryFile.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun isAlreadyPatched(binaryFile: File): Boolean {
         val marker = File(binaryFile.parentFile, ".${binaryFile.name}.patched")
         if (!marker.exists() || !marker.isFile) return false
         val content = try { marker.readText().trim() } catch (e: Exception) { return false }
-        val expected = "${binaryFile.length()}_${binaryFile.lastModified()}"
+        val expected = contentHash(binaryFile) ?: return false
         return content == expected
     }
 
     private fun markAsPatched(binaryFile: File) {
         try {
+            val hash = contentHash(binaryFile) ?: return
             val marker = File(binaryFile.parentFile, ".${binaryFile.name}.patched")
-            val content = "${binaryFile.length()}_${binaryFile.lastModified()}"
-            marker.writeText(content)
+            marker.writeText(hash)
         } catch (e: Exception) {}
     }
 
@@ -63,8 +83,15 @@ object CoreBinaryPatcher {
             try {
                 val pb = ProcessBuilder(candidatePython.absolutePath, candidateScript.absolutePath, "--allow-missing", binaryFile.absolutePath)
                 pb.environment().remove("LD_PRELOAD")
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD)
                 val proc = pb.start()
-                val code = proc.waitFor()
+                val finished = proc.waitFor(5L, TimeUnit.MINUTES)
+                if (!finished) {
+                    try { proc.destroyForcibly() } catch (_: Exception) {}
+                    Log.w(TAG, "Python patch pipeline timed out after 5 minutes; falling back to direct patching")
+                    throw IllegalStateException("Python patch pipeline timed out")
+                }
+                val code = proc.exitValue()
                 if (code == 0) {
                     Log.i(TAG, "Successfully patched ${binaryFile.name} via Python patch pipeline")
                     markAsPatched(binaryFile)

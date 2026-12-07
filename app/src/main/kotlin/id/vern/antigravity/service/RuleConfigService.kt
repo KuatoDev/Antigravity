@@ -20,6 +20,51 @@ data class RuleItem(
 object RuleConfigService {
     private const val TAG = "RuleConfigService"
 
+    // Writes via a temp file in the same directory + rename, so a crash can never
+    // leave a half-written config behind. Owner-only permissions (no world-rw).
+    private fun writeTextAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")
+        try {
+            tmp.writeText(text, Charsets.UTF_8)
+            tmp.setReadable(true, true)
+            tmp.setWritable(true, true)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                tmp.renameTo(file)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    // UI-T5: a rule file must live inside a "rules" directory (global .gemini config)
+    // or under a workspace ".agents/rules" directory, and must be a .md file.
+    // Canonicalisation resolves any ".." before the check, so traversal is rejected.
+    private fun isAllowedRuleFile(file: File): Boolean {
+        return try {
+            val canonical = file.canonicalFile
+            if (!canonical.name.endsWith(".md")) return false
+            var dir: File? = canonical.parentFile
+            while (dir != null) {
+                if (dir.name == "rules") return true
+                if (dir.name == ".agents") return true
+                dir = dir.parentFile
+            }
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun isValidRuleName(ruleName: String): Boolean {
+        if (ruleName.isBlank()) return false
+        if (ruleName.contains('/') || ruleName.contains('\\') || ruleName.contains("..")) return false
+        val base = ruleName.removeSuffix(".md")
+        if (base.isBlank() || base == "." || base == "..") return false
+        return true
+    }
+
     private fun getCandidateBaseDirs(context: Context): List<File> {
         val list = mutableListOf<File>()
         list.add(File(context.filesDir, ".gemini/config"))
@@ -174,10 +219,11 @@ object RuleConfigService {
     suspend fun saveRule(filePath: String, newContent: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val file = File(filePath)
-            file.parentFile?.mkdirs()
-            file.writeText(newContent, Charsets.UTF_8)
-            file.setReadable(true, false)
-            file.setWritable(true, false)
+            if (!isAllowedRuleFile(file)) {
+                Log.w(TAG, "Refused to save rule outside a rules directory: $filePath")
+                return@withContext false
+            }
+            writeTextAtomic(file, newContent)
             Log.i(TAG, "Saved rule to $filePath (${newContent.length} chars)")
             true
         } catch (e: Exception) {
@@ -191,11 +237,13 @@ object RuleConfigService {
             val configDir = getPrimaryConfigDir(context)
             val rulesDir = File(configDir, "rules")
             rulesDir.mkdirs()
+            if (!isValidRuleName(ruleName)) {
+                Log.w(TAG, "Refused to create rule with invalid name: $ruleName")
+                return@withContext false
+            }
             val cleanName = if (ruleName.endsWith(".md")) ruleName else "$ruleName.md"
             val target = File(rulesDir, cleanName)
-            target.writeText(content, Charsets.UTF_8)
-            target.setReadable(true, false)
-            target.setWritable(true, false)
+            writeTextAtomic(target, content)
             Log.i(TAG, "Created new rule at ${target.absolutePath}")
             true
         } catch (e: Exception) {
@@ -207,6 +255,10 @@ object RuleConfigService {
     suspend fun deleteRule(filePath: String): Boolean = withContext(Dispatchers.IO) {
         try {
             val file = File(filePath)
+            if (!isAllowedRuleFile(file)) {
+                Log.w(TAG, "Refused to delete file outside a rules directory: $filePath")
+                return@withContext false
+            }
             if (file.exists()) {
                 val ok = file.delete()
                 Log.i(TAG, "Deleted rule file $filePath: $ok")

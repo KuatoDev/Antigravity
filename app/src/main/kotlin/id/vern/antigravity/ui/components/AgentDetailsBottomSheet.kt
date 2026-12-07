@@ -123,6 +123,7 @@ import id.vern.antigravity.util.ExternalFileOpener
 import id.vern.antigravity.viewmodel.AntigravityViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class UploadedMediaItem(
@@ -221,6 +222,7 @@ fun AgentDetailsPanelContent(
     val daemonTasks by viewModel.daemonTasks.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var isSavingDiff by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.loadDaemonTasks(context)
@@ -309,7 +311,9 @@ fun AgentDetailsPanelContent(
         }
     }
 
-    LaunchedEffect(workspacePath, chatMessages, attachedFiles, installedSkills) {
+    // UI-S10: reload only when the workspace or its attachments change — not on
+    // every streaming chat delta (chatMessages) or skill-list refresh.
+    LaunchedEffect(workspacePath, attachedFiles) {
         reloadWorkspaceData()
     }
 
@@ -648,7 +652,7 @@ fun AgentDetailsPanelContent(
                                     )
                                 }
                             } else {
-                                items(artifactsList) { art ->
+                                items(artifactsList, key = { it.filePath }) { art ->
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
@@ -1143,9 +1147,9 @@ fun AgentDetailsPanelContent(
                                     }
                                 }
                             } else {
-                                items(filteredFiles) { file ->
+                                items(filteredFiles, key = { "${it.relativePath}/${it.name}" }) { file ->
                                     val fullRelPath = if (file.relativePath.isNotBlank()) "${file.relativePath}/${file.name}" else file.name
-                                    var itemExpanded by remember(expandAllDiffs) { mutableStateOf(expandAllDiffs) }
+                                    var itemExpanded by remember(fullRelPath, expandAllDiffs) { mutableStateOf(expandAllDiffs) }
 
                                     LaunchedEffect(itemExpanded) {
                                         if (itemExpanded && !fileDiffCache.containsKey(fullRelPath)) {
@@ -1508,10 +1512,21 @@ fun AgentDetailsPanelContent(
                                 fileName = currentTab.title,
                                 originalText = currentTab.originalContent,
                                 modifiedText = currentTab.content,
+                                isSaving = isSavingDiff,
                                 onApplyChanges = {
-                                    currentTab.file.writeText(currentTab.content)
-                                    viewModel.updateEditorContent(currentTab.id, currentTab.content)
-                                    viewModel.saveEditorTab(context, currentTab.id)
+                                    isSavingDiff = true
+                                    scope.launch(Dispatchers.IO) {
+                                        try {
+                                            currentTab.file.writeText(currentTab.content)
+                                        } catch (e: Exception) {
+                                        } finally {
+                                            withContext(Dispatchers.Main) {
+                                                isSavingDiff = false
+                                                viewModel.updateEditorContent(currentTab.id, currentTab.content)
+                                                viewModel.saveEditorTab(context, currentTab.id)
+                                            }
+                                        }
+                                    }
                                 },
                                 onDiscardChanges = {
                                     viewModel.updateEditorContent(currentTab.id, currentTab.originalContent)

@@ -172,6 +172,10 @@
     <string name="auth_mode_oauth_risk_continue">Continue, I accept the risk</string>
     <string name="auth_mode_oauth_risk_continue_wait">Continue in %1$d s</string>
 
+    <string name="chat_time_just_now">Just now</string>
+    <string name="chat_time_minutes_short">%1$dm</string>
+    <string name="chat_time_hours_short">%1$dh</string>
+    <string name="chat_time_days_short">%1$dd</string>
     <string name="chat_new_conversation">New Conversation</string>
 
     <string name="model_btn_view_usage">View Usage Limits</string>

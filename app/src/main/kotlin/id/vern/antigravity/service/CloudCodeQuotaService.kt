@@ -22,19 +22,15 @@ import java.io.File
 import java.io.OutputStreamWriter
 import java.net.ConnectException
 import java.net.HttpURLConnection
-import java.net.Socket
 import java.net.URL
-import java.security.SecureRandom
-import java.security.cert.X509Certificate
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
 import java.time.Duration
 import java.time.Instant
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLEngine
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509ExtendedTrustManager
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.TrustManagerFactory
 
 object CloudCodeQuotaService {
 
@@ -51,23 +47,78 @@ object CloudCodeQuotaService {
     private const val MODELS_PATH = "/v1internal:fetchAvailableModels"
     private const val TIER_PATH = "/v1internal:loadCodeAssist"
 
-    private val cachedSslContext: SSLContext? by lazy {
-        try {
-            val trustAllCerts = arrayOf<TrustManager>(object : X509ExtendedTrustManager() {
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {}
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {}
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) {}
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) {}
-            })
-            SSLContext.getInstance("TLS").apply {
-                init(null, trustAllCerts, SecureRandom())
+    // UI-T1: the local Language Server presents a certificate issued under the
+    // pinned agy_core_cert CA (the same anchor network_security_config.xml pins for
+    // 127.0.0.1). The chain is validated against that CA only; there is no trust-all
+    // fallback. Returns null when the pinned cert cannot be loaded (fail closed:
+    // callers skip the HTTPS attempt instead of connecting unverified).
+    @Volatile
+    private var pinnedSslContext: SSLContext? = null
+    @Volatile
+    private var pinnedSslContextTried = false
+
+    private fun pinnedSslContext(context: Context?): SSLContext? {
+        if (pinnedSslContextTried) return pinnedSslContext
+        synchronized(this) {
+            if (pinnedSslContextTried) return pinnedSslContext
+            pinnedSslContextTried = true
+            try {
+                val ctx = context ?: AntigravityApp.instance
+                val certStream = ctx.resources.openRawResource(R.raw.agy_core_cert)
+                val cert = certStream.use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
+                val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                    load(null, null)
+                    setCertificateEntry("agy_core_ca", cert)
+                }
+                val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                    init(keyStore)
+                }
+                pinnedSslContext = SSLContext.getInstance("TLS").apply {
+                    init(null, tmf.trustManagers, null)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not build pinned SSLContext from agy_core_cert: ${e.message}")
+                pinnedSslContext = null
             }
-        } catch (e: Exception) {
-            null
+            return pinnedSslContext
         }
+    }
+
+    // Hostname check scoped to the loopback server this service ever talks to.
+    // The certificate chain itself is validated against the pinned CA above.
+    private val loopbackHostnameVerifier = HostnameVerifier { hostname, _ ->
+        hostname == "127.0.0.1" || hostname.equals("localhost", ignoreCase = true)
+    }
+
+    // TLS args for the curl fallback: verify against the pinned CA cert, never -k.
+    // The pinned cert is materialised once into an app-private file for curl's --cacert.
+    private fun curlTlsArgs(context: Context?): List<String> {
+        val ctx = context ?: try { AntigravityApp.instance } catch (_: Exception) { null }
+        if (ctx != null) {
+            try {
+                val caFile = File(ctx.cacheDir, "agy_core_cert.pem")
+                if (!caFile.isFile) {
+                    ctx.resources.openRawResource(R.raw.agy_core_cert).use { input ->
+                        File(caFile.parentFile, ".agy_core_cert.pem.tmp").outputStream().use { out ->
+                            input.copyTo(out)
+                        }
+                        File(caFile.parentFile, ".agy_core_cert.pem.tmp").renameTo(caFile)
+                    }
+                    caFile.setReadable(true, true)
+                    caFile.setWritable(true, true)
+                }
+                if (caFile.isFile) return listOf("--cacert", caFile.absolutePath)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not stage pinned CA for curl: ${e.message}")
+            }
+        }
+        val termuxBundle = ctx?.let { File(it.filesDir, "usr/etc/tls/cert.pem") }
+        if (termuxBundle != null && termuxBundle.isFile) {
+            return listOf("--cacert", termuxBundle.absolutePath)
+        }
+        // No CA bundle available: let curl verify against its default store (fail
+        // closed for a self-signed local server) rather than disabling verification.
+        return emptyList()
     }
 
     private fun persistEndpoint(port: Int, csrf: String, context: Context? = null) {
@@ -143,14 +194,13 @@ object CloudCodeQuotaService {
         var connectionRefused = false
         for (scheme in schemes) {
             try {
-                val sc = cachedSslContext
-                val allHostsValid = HostnameVerifier { hostname, session -> true }
+                val sc = pinnedSslContext(context)
 
                 val url = URL("$scheme://127.0.0.1:$port/")
                 val conn = url.openConnection()
                 if (conn is HttpsURLConnection && sc != null) {
                     conn.sslSocketFactory = sc.socketFactory
-                    conn.hostnameVerifier = allHostsValid
+                    conn.hostnameVerifier = loopbackHostnameVerifier
                 }
                 conn.connectTimeout = 2500
                 conn.readTimeout = 2500
@@ -161,7 +211,7 @@ object CloudCodeQuotaService {
                 val token = tokenRegex.find(html)?.groupValues?.get(1)
                     ?: altRegex.find(html)?.groupValues?.get(1)
                 if (!token.isNullOrBlank()) {
-                    Log.i(TAG, "Discovered live CSRF token from $scheme://127.0.0.1:$port/: $token")
+                    Log.i(TAG, "Discovered live CSRF token from $scheme://127.0.0.1:$port/ (…${token.takeLast(4)})")
                     return token
                 }
             } catch (e: ConnectException) {
@@ -178,7 +228,7 @@ object CloudCodeQuotaService {
             val curlBin = findCurlBinary(context)
             val process = createCurlProcessBuilder(
                 context,
-                curlBin, "-k", "-s", "--max-time", "3",
+                curlBin, *(curlTlsArgs(context).toTypedArray()), "-s", "--max-time", "3",
                 "https://127.0.0.1:$port/"
             ).start()
             val html = process.inputStream.bufferedReader().use { it.readText() }
@@ -188,7 +238,7 @@ object CloudCodeQuotaService {
             val token = tokenRegex.find(html)?.groupValues?.get(1)
                 ?: altRegex.find(html)?.groupValues?.get(1)
             if (!token.isNullOrBlank()) {
-                Log.i(TAG, "Discovered live CSRF token via curl from port $port: $token")
+                Log.i(TAG, "Discovered live CSRF token via curl from port $port (…${token.takeLast(4)})")
                 return token
             }
         } catch (e: Exception) {}
@@ -300,7 +350,7 @@ object CloudCodeQuotaService {
             val process = createCurlProcessBuilder(
                 context,
                 curlBin,
-                "-k", "-s",
+                *(curlTlsArgs(context).toTypedArray()), "-s",
                 "--max-time", "5",
                 "-X", "POST",
                 "-H", "Content-Type: application/json",
@@ -578,7 +628,8 @@ object CloudCodeQuotaService {
                             rt != null -> 0.0
                             else -> null
                         }
-                        if (rem != null && (minRem == null || rem < minRem!!)) {
+                        val currentMin = minRem
+                        if (rem != null && (currentMin == null || rem < currentMin)) {
                             minRem = rem
                         }
                         if (rt != null && minReset == null) {
@@ -751,15 +802,14 @@ object CloudCodeQuotaService {
             var respStr: String? = null
             var modelsRespStr: String? = null
 
-            val sc = cachedSslContext
-            val allHostsValid = HostnameVerifier { hostname, session -> true }
+            val sc = pinnedSslContext(context)
 
             try {
                 if (sc != null) {
                     val url = URL("https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary")
                     val conn = url.openConnection() as HttpsURLConnection
                     conn.sslSocketFactory = sc.socketFactory
-                    conn.hostnameVerifier = allHostsValid
+                    conn.hostnameVerifier = loopbackHostnameVerifier
                     conn.requestMethod = "POST"
                     conn.doOutput = true
                     conn.connectTimeout = 4000
@@ -800,7 +850,7 @@ object CloudCodeQuotaService {
                         val urlM = URL("https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/GetAvailableModels")
                         val connM = urlM.openConnection() as HttpsURLConnection
                         connM.sslSocketFactory = sc.socketFactory
-                        connM.hostnameVerifier = allHostsValid
+                        connM.hostnameVerifier = loopbackHostnameVerifier
                         connM.requestMethod = "POST"
                         connM.doOutput = true
                         connM.connectTimeout = 4000
@@ -893,11 +943,11 @@ object CloudCodeQuotaService {
         val candidates = getCandidateEndpoints(context)
         for ((port, csrf) in candidates) {
             try {
-                val sc = cachedSslContext ?: continue
+                val sc = pinnedSslContext(context) ?: continue
                 val url = URL("https://127.0.0.1:$port/exa.language_server_pb.LanguageServerService/Restart")
                 val conn = url.openConnection() as HttpsURLConnection
                 conn.sslSocketFactory = sc.socketFactory
-                conn.hostnameVerifier = HostnameVerifier { hostname, session -> true }
+                conn.hostnameVerifier = loopbackHostnameVerifier
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.connectTimeout = 3000

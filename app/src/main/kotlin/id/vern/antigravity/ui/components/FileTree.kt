@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,8 @@ import id.vern.antigravity.data.ProjectFile
 import id.vern.antigravity.ui.theme.AntigravityAmber
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -73,28 +76,52 @@ fun FileTree(
     var newItemName by remember { mutableStateOf("") }
     var fileToDelete by remember { mutableStateOf<File?>(null) }
 
-    fun loadFiles(dir: File): List<ProjectFile> {
+    // UI-S9: bounded walk — max depth, max total entries, and symlink guard
+    // (a symlinked directory is listed but never descended into).
+    val maxDepth = 8
+    val maxEntries = 2000
+
+    fun loadFiles(dir: File, depth: Int = 0, seen: MutableSet<String> = mutableSetOf(), count: IntArray = intArrayOf(0)): List<ProjectFile> {
         if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val list = dir.listFiles() ?: return emptyList()
+        if (depth > maxDepth || count[0] >= maxEntries) return emptyList()
+        val canonical = try { dir.canonicalPath } catch (e: Exception) { return emptyList() }
+        if (!seen.add(canonical)) return emptyList()
+        val list = try { dir.listFiles() } catch (e: Exception) { null } ?: return emptyList()
         return list.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-            .map { file ->
-                val isDir = file.isDirectory
+            .mapNotNull { file ->
+                if (count[0] >= maxEntries) return@mapNotNull null
+                count[0]++
+                val isDir = try { file.isDirectory } catch (e: Exception) { false }
                 val path = file.absolutePath
                 val isExp = expandedDirs.contains(path)
+                // Symlinked directories are shown but not walked (loop guard).
+                // Only the entry itself is tested — a symlinked parent must not
+                // flag every directory below it.
+                val isSymlink = try { isDir && java.nio.file.Files.isSymbolicLink(file.toPath()) } catch (e: Exception) { false }
                 ProjectFile(
                     name = file.name,
                     file = file,
                     isDirectory = isDir,
-                    sizeBytes = if (isDir) 0L else file.length(),
-                    lastModified = file.lastModified(),
-                    children = if (isDir && isExp) loadFiles(file) else emptyList(),
+                    sizeBytes = if (isDir) 0L else try { file.length() } catch (e: Exception) { 0L },
+                    lastModified = try { file.lastModified() } catch (e: Exception) { 0L },
+                    children = if (isDir && isExp && !isSymlink) loadFiles(file, depth + 1, seen, count) else emptyList(),
                     isExpanded = isExp
                 )
             }
     }
 
-    val fileItems = remember(rootDirectory, expandedDirs, refreshTrigger) {
-        loadFiles(rootDirectory)
+    fun isValidItemName(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return false
+        if (trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) return false
+        if (trimmed == "." || trimmed == "..") return false
+        return true
+    }
+
+    // UI-S9: the recursive walk runs on Dispatchers.IO via produceState, never on
+    // the main thread during composition.
+    val fileItems by produceState(initialValue = emptyList<ProjectFile>(), rootDirectory, expandedDirs, refreshTrigger) {
+        value = withContext(Dispatchers.IO) { loadFiles(rootDirectory) }
     }
 
     Column(modifier = modifier) {
@@ -221,11 +248,13 @@ fun FileTree(
                 Button(
                     shape = RoundedCornerShape(8.dp),
                     onClick = {
-                        if (newItemName.isNotBlank()) {
-                            val newF = File(targetParentDir, newItemName.trim())
-                            newF.createNewFile()
-                            showNewFileDialog = false
-                            refreshTrigger++
+                        if (isValidItemName(newItemName)) {
+                            try {
+                                val newF = File(targetParentDir, newItemName.trim())
+                                newF.createNewFile()
+                                showNewFileDialog = false
+                                refreshTrigger++
+                            } catch (e: Exception) {}
                         }
                     }
                 ) { Text(stringResource(R.string.btn_create)) }
@@ -259,11 +288,13 @@ fun FileTree(
                 Button(
                     shape = RoundedCornerShape(8.dp),
                     onClick = {
-                        if (newItemName.isNotBlank()) {
-                            val newD = File(targetParentDir, newItemName.trim())
-                            newD.mkdirs()
-                            showNewFolderDialog = false
-                            refreshTrigger++
+                        if (isValidItemName(newItemName)) {
+                            try {
+                                val newD = File(targetParentDir, newItemName.trim())
+                                newD.mkdirs()
+                                showNewFolderDialog = false
+                                refreshTrigger++
+                            } catch (e: Exception) {}
                         }
                     }
                 ) { Text(stringResource(R.string.btn_create)) }
@@ -289,7 +320,7 @@ fun FileTree(
                 Button(
                     shape = RoundedCornerShape(8.dp),
                     onClick = {
-                        file.deleteRecursively()
+                        try { file.deleteRecursively() } catch (e: Exception) {}
                         fileToDelete = null
                         refreshTrigger++
                     }

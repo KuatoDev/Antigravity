@@ -37,7 +37,7 @@ object NetworkDownloader {
                         connectTimeout = CONNECT_TIMEOUT
                         readTimeout = READ_TIMEOUT
                         requestMethod = "GET"
-                        instanceFollowRedirects = true
+                        instanceFollowRedirects = false // UI-S13: manual redirect handling below is the single mechanism
                         setRequestProperty("User-Agent", userAgent)
                         if (existingSize > 0L) {
                             setRequestProperty("Range", "bytes=$existingSize-")
@@ -81,11 +81,18 @@ object NetworkDownloader {
                         Log.i(TAG, "Starting fresh download (total: $totalLength)")
                     }
                     416 -> {
+                        // UI-S13: a 416 only proves the file is complete when its size
+                        // matches the total the server reports (Content-Range "bytes */N").
+                        // Anything else is a corrupt/truncated resume: drop it and retry fresh.
+                        val contentRange = finalConn.getHeaderField("Content-Range")
+                        val totalFromHeader = contentRange?.substringAfterLast('/')?.toLongOrNull()
+                        val destSize = dest.length()
                         finalConn.disconnect()
-                        if (dest.length() > 0) {
-                            onProgress?.invoke(dest.length(), dest.length())
+                        if (destSize > 0 && totalFromHeader != null && destSize >= totalFromHeader) {
+                            onProgress?.invoke(destSize, destSize)
                             return true
                         }
+                        Log.w(TAG, "HTTP 416 with unverified size (have $destSize, server total $totalFromHeader); discarding and re-downloading $url")
                         dest.delete()
                         continue
                     }
@@ -146,7 +153,7 @@ object NetworkDownloader {
                     this.connectTimeout = connectTimeout
                     this.readTimeout = readTimeout
                     requestMethod = "GET"
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false // UI-S13: manual redirect handling below is the single mechanism
                     setRequestProperty("User-Agent", userAgent)
                     headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 }

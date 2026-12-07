@@ -88,8 +88,12 @@ fun SubagentChatBottomSheet(
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var isPolling by remember { mutableStateOf(true) }
 
+    // UI-R12: absolute timeout (10 minutes) + exponential backoff, so polling can
+    // never run forever when a subagent stalls without producing messages.
     LaunchedEffect(subagent.conversationId, subagent.id, isPolling) {
         val convTarget = subagent.conversationId ?: subagent.id
+        val startedAtMs = System.currentTimeMillis()
+        var pollDelayMs = 1500L
         while (isPolling) {
             val list = viewModel.loadSubagentMessages(context, convTarget)
             if (list.isNotEmpty()) {
@@ -99,7 +103,12 @@ fun SubagentChatBottomSheet(
                 isPolling = false
                 break
             }
-            delay(1500L)
+            if (System.currentTimeMillis() - startedAtMs > 10 * 60 * 1000L) {
+                isPolling = false
+                break
+            }
+            delay(pollDelayMs)
+            pollDelayMs = minOf(pollDelayMs * 2, 10_000L)
         }
     }
 

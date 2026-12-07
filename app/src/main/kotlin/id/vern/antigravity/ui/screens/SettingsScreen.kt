@@ -116,10 +116,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -181,13 +185,23 @@ fun SettingsBottomSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // UI-R7: the navigation stack survives process death as saved ordinals.
+    var savedPageOrdinals by rememberSaveable {
+        mutableStateOf(
+            if (initialPage != SettingsPage.MAIN) {
+                listOf(SettingsPage.MAIN.ordinal, initialPage.ordinal)
+            } else {
+                listOf(SettingsPage.MAIN.ordinal)
+            }
+        )
+    }
     val pageStack = remember(initialPage) {
         mutableStateListOf<SettingsPage>().apply {
-            add(SettingsPage.MAIN)
-            if (initialPage != SettingsPage.MAIN) {
-                add(initialPage)
-            }
+            addAll(savedPageOrdinals.mapNotNull { SettingsPage.values().getOrNull(it) })
         }
+    }
+    LaunchedEffect(pageStack.size, pageStack.lastOrNull()) {
+        savedPageOrdinals = pageStack.map { it.ordinal }
     }
     val scope = rememberCoroutineScope()
 
@@ -274,9 +288,10 @@ fun SettingsBottomSheet(
         }
 
         val activeInstallProgress by viewModel.activeInstallProgress.collectAsStateWithLifecycle()
-        if (activeInstallProgress != null) {
+        val installProgress = activeInstallProgress
+        if (installProgress != null) {
             InstallationProgressDialog(
-                progress = activeInstallProgress!!,
+                progress = installProgress,
                 onDismissRequest = { viewModel.dismissInstallProgress() }
             )
         }
@@ -2615,11 +2630,12 @@ fun RulesManagementDialog(
         viewModel.refreshRules(context)
     }
 
-    if (editingRule != null) {
+    val ruleToEdit = editingRule
+    if (ruleToEdit != null) {
         RuleEditorDialog(
-            rule = editingRule!!,
+            rule = ruleToEdit,
             onSave = { updatedContent ->
-                viewModel.saveRuleContent(context, editingRule!!.filePath, updatedContent) { ok ->
+                viewModel.saveRuleContent(context, ruleToEdit.filePath, updatedContent) { ok ->
                     if (ok) {
                         Toast.makeText(context, context.getString(R.string.settings_rule_saved_toast), Toast.LENGTH_SHORT).show()
                         editingRule = null
@@ -2629,7 +2645,7 @@ fun RulesManagementDialog(
                 }
             },
             onDelete = {
-                viewModel.deleteRule(context, editingRule!!.filePath) { ok ->
+                viewModel.deleteRule(context, ruleToEdit.filePath) { ok ->
                     if (ok) {
                         Toast.makeText(context, context.getString(R.string.settings_rules_deleted_toast), Toast.LENGTH_SHORT).show()
                         editingRule = null
@@ -3390,8 +3406,9 @@ fun AppearanceSettingsPage(
                 }
             }
 
-            if (colorPickerTarget != null) {
-                val target = colorPickerTarget!!
+            val colorTarget = colorPickerTarget
+            if (colorTarget != null) {
+                val target = colorTarget
                 val dialogTitle = when (target) {
                     "bg" -> stringResource(R.string.color_picker_title_bg)
                     "fg" -> stringResource(R.string.color_picker_title_fg)
@@ -5632,7 +5649,15 @@ fun AboutSettingsPage(
                         Column {
                             val appVersion = remember {
                                 try {
-                                    val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                                    val packageInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        context.packageManager.getPackageInfo(
+                                            context.packageName,
+                                            android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                                        )
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        context.packageManager.getPackageInfo(context.packageName, 0)
+                                    }
                                     packageInfo.versionName ?: id.vern.antigravity.BuildConfig.VERSION_NAME
                                 } catch (e: Exception) {
                                     id.vern.antigravity.BuildConfig.VERSION_NAME
@@ -5663,7 +5688,12 @@ fun AboutSettingsPage(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            val coreVersion = remember { id.vern.antigravity.install.CoreUpdateManager.getCurrentVersion(context) }
+                            // UI-S11: loaded off the main thread (it spawns agy --version).
+                            val coreVersion by produceState(initialValue = "", context) {
+                                value = withContext(Dispatchers.IO) {
+                                    id.vern.antigravity.install.CoreUpdateManager.getCurrentVersion(context)
+                                }
+                            }
                             Text(
                                 text = stringResource(R.string.core_update_current_version, coreVersion),
                                 style = MaterialTheme.typography.bodySmall,

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -78,8 +79,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -243,6 +247,8 @@ fun ChatInputBar(
         }
     }
 
+    // UI-S14: the aurora animation only runs while the input is focused.
+    var inputFocused by remember { mutableStateOf(false) }
     val infiniteTransition = rememberInfiniteTransition(label = "AgentCardAurora")
     val rotationDegrees by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -318,9 +324,13 @@ fun ChatInputBar(
 
         AnimatedVisibility(visible = showMentions) {
             val matchingBuiltins = defaultMentions.filter { it.token.contains(atQuery) }
-            val matchingFiles = remember(atQuery) {
-                onGetWorkspaceFiles(atQuery).take(8).map { path ->
-                    MentionItem(path, R.string.chat_mention_file, Icons.Default.Description, isFile = true)
+            // UI-S14: the workspace query runs off the main thread; composition
+            // only reads the produced list.
+            val matchingFiles by produceState(initialValue = emptyList<MentionItem>(), atQuery) {
+                value = withContext(Dispatchers.IO) {
+                    onGetWorkspaceFiles(atQuery).take(8).map { path ->
+                        MentionItem(path, R.string.chat_mention_file, Icons.Default.Description, isFile = true)
+                    }
                 }
             }
             val allMentions = matchingBuiltins + matchingFiles
@@ -761,6 +771,7 @@ fun ChatInputBar(
                         }
                     )
             ) {
+                if (!inputFocused) return@Canvas
                 val w = size.width
                 val h = size.height
                 val cx = w / 2f
@@ -809,6 +820,7 @@ fun ChatInputBar(
                     .fillMaxWidth()
                     .drawWithContent {
                         drawContent()
+                        if (!inputFocused) return@drawWithContent
 
                         val strokeWidth = 1.35.dp.toPx()
                         val halfStroke = strokeWidth / 2f
@@ -944,6 +956,7 @@ fun ChatInputBar(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { inputFocused = it.isFocused }
                             .padding(horizontal = 2.dp, vertical = 2.dp)
                     )
                 }

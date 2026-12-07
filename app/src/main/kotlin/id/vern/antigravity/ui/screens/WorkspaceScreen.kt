@@ -68,6 +68,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +100,9 @@ import id.vern.antigravity.ui.components.ModelSelectorDialog
 import id.vern.antigravity.ui.components.TerminalView
 import id.vern.antigravity.util.ExternalFileOpener
 import id.vern.antigravity.viewmodel.AntigravityViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class ActiveToolView {
@@ -117,28 +122,25 @@ fun WorkspaceScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val layoutDirection = LocalLayoutDirection.current
-    var activeView by remember { mutableStateOf(ActiveToolView.CHAT) }
-    val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
-    val thinkingBudget by viewModel.thinkingBudget.collectAsStateWithLifecycle()
-    val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
-    val codeAssistTier by viewModel.codeAssistTier.collectAsStateWithLifecycle()
-    val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
-    val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
-    var showModelDialog by remember { mutableStateOf(false) }
+    var activeViewOrdinal by rememberSaveable { mutableIntStateOf(ActiveToolView.CHAT.ordinal) }
+    val activeView = ActiveToolView.values()[activeViewOrdinal]
+    val scope = rememberCoroutineScope()
+    var isSavingDiff by remember { mutableStateOf(false) }
 
     var isRightPanelOpen by rememberSaveable { mutableStateOf(true) }
     var rightPanelTab by rememberSaveable { mutableIntStateOf(0) }
     var pendingRightPanelFile by remember { mutableStateOf<String?>(null) }
     var openDrawerTrigger by remember { mutableIntStateOf(0) }
     var openSettingsTrigger by remember { mutableIntStateOf(0) }
-    var isSettingsSheetOpen by remember { mutableStateOf(false) }
+    var isSettingsSheetOpen by rememberSaveable { mutableStateOf(false) }
 
     val openTabs by viewModel.openEditorTabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeEditorTabId.collectAsStateWithLifecycle()
 
+    // UI-R14: app-scoped external dir instead of the deprecated public-storage
+    // APIs (and never File("/") as a fallback).
     val rootDir = remember {
-        val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        if (docs != null && docs.exists()) docs else (Environment.getExternalStorageDirectory() ?: File("/"))
+        context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
     }
 
     fun openFile(file: File) {
@@ -147,7 +149,7 @@ fun WorkspaceScreen(
             return
         }
         viewModel.openFileInEditor(file)
-        activeView = ActiveToolView.EDITOR
+        activeViewOrdinal = ActiveToolView.EDITOR.ordinal
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -448,10 +450,10 @@ fun WorkspaceScreen(
                     ActiveToolView.CHAT -> {
                         ChatScreen(
                             viewModel = viewModel,
-                            onNavigateToSettings = { activeView = ActiveToolView.SETTINGS },
-                            onNavigateToFiles = { activeView = ActiveToolView.FILES },
-                            onNavigateToEditor = { activeView = ActiveToolView.EDITOR },
-                            onNavigateToTerminal = { activeView = ActiveToolView.TERMINAL }
+                            onNavigateToSettings = { activeViewOrdinal = ActiveToolView.SETTINGS.ordinal },
+                            onNavigateToFiles = { activeViewOrdinal = ActiveToolView.FILES.ordinal },
+                            onNavigateToEditor = { activeViewOrdinal = ActiveToolView.EDITOR.ordinal },
+                            onNavigateToTerminal = { activeViewOrdinal = ActiveToolView.TERMINAL.ordinal }
                         )
                     }
 
@@ -460,7 +462,7 @@ fun WorkspaceScreen(
                             topBar = {
                                 TopAppBar(
                                     navigationIcon = {
-                                        IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                                 contentDescription = stringResource(R.string.nav_back_to_chat),
@@ -481,7 +483,7 @@ fun WorkspaceScreen(
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier.padding(end = 4.dp)
                                         ) {
-                                            IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                            IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                                 Icon(
                                                     imageVector = Icons.Default.Folder,
                                                     contentDescription = stringResource(R.string.nav_item_files_active),
@@ -490,7 +492,7 @@ fun WorkspaceScreen(
                                             }
                                         }
 
-                                        IconButton(onClick = { activeView = ActiveToolView.EDITOR }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.EDITOR.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Code,
                                                 contentDescription = stringResource(R.string.nav_item_editor),
@@ -498,7 +500,7 @@ fun WorkspaceScreen(
                                             )
                                         }
 
-                                        IconButton(onClick = { activeView = ActiveToolView.TERMINAL }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.TERMINAL.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Terminal,
                                                 contentDescription = stringResource(R.string.nav_item_terminal),
@@ -534,7 +536,7 @@ fun WorkspaceScreen(
                             topBar = {
                                 TopAppBar(
                                     navigationIcon = {
-                                        IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                                 contentDescription = stringResource(R.string.nav_back_to_chat),
@@ -552,7 +554,7 @@ fun WorkspaceScreen(
                                         )
                                     },
                                     actions = {
-                                        IconButton(onClick = { activeView = ActiveToolView.FILES }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.FILES.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Folder,
                                                 contentDescription = stringResource(R.string.nav_item_files),
@@ -565,7 +567,7 @@ fun WorkspaceScreen(
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier.padding(end = 4.dp)
                                         ) {
-                                            IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                            IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                                 Icon(
                                                     imageVector = Icons.Default.Code,
                                                     contentDescription = stringResource(R.string.nav_item_editor_active),
@@ -574,7 +576,7 @@ fun WorkspaceScreen(
                                             }
                                         }
 
-                                        IconButton(onClick = { activeView = ActiveToolView.TERMINAL }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.TERMINAL.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Terminal,
                                                 contentDescription = stringResource(R.string.nav_item_terminal),
@@ -598,13 +600,24 @@ fun WorkspaceScreen(
                                 if (activeTab != null) {
                                     if (activeTab.isDiffView) {
                                         DiffViewer(
+                                            isSaving = isSavingDiff,
                                             fileName = activeTab.title,
                                             originalText = activeTab.originalContent,
                                             modifiedText = activeTab.content,
                                             onApplyChanges = {
-                                                activeTab.file.writeText(activeTab.content)
-                                                viewModel.updateEditorContent(activeTab.id, activeTab.content)
-                                                viewModel.saveEditorTab(context, activeTab.id)
+                                                isSavingDiff = true
+                                                scope.launch(Dispatchers.IO) {
+                                                    try {
+                                                        activeTab.file.writeText(activeTab.content)
+                                                    } catch (e: Exception) {
+                                                    } finally {
+                                                        withContext(Dispatchers.Main) {
+                                                            isSavingDiff = false
+                                                            viewModel.updateEditorContent(activeTab.id, activeTab.content)
+                                                            viewModel.saveEditorTab(context, activeTab.id)
+                                                        }
+                                                    }
+                                                }
                                             },
                                             onDiscardChanges = {
                                                 viewModel.updateEditorContent(activeTab.id, activeTab.originalContent)
@@ -666,7 +679,7 @@ fun WorkspaceScreen(
                             topBar = {
                                 TopAppBar(
                                     navigationIcon = {
-                                        IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                                 contentDescription = stringResource(R.string.nav_back_to_chat),
@@ -682,7 +695,7 @@ fun WorkspaceScreen(
                                         )
                                     },
                                     actions = {
-                                        IconButton(onClick = { activeView = ActiveToolView.FILES }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.FILES.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Folder,
                                                 contentDescription = stringResource(R.string.nav_item_files),
@@ -690,7 +703,7 @@ fun WorkspaceScreen(
                                             )
                                         }
 
-                                        IconButton(onClick = { activeView = ActiveToolView.EDITOR }) {
+                                        IconButton(onClick = { activeViewOrdinal = ActiveToolView.EDITOR.ordinal }) {
                                             Icon(
                                                 imageVector = Icons.Default.Code,
                                                 contentDescription = stringResource(R.string.nav_item_editor),
@@ -703,7 +716,7 @@ fun WorkspaceScreen(
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier.padding(end = 4.dp)
                                         ) {
-                                            IconButton(onClick = { activeView = ActiveToolView.CHAT }) {
+                                            IconButton(onClick = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }) {
                                                 Icon(
                                                     imageVector = Icons.Default.Terminal,
                                                     contentDescription = stringResource(R.string.nav_item_terminal_active),
@@ -733,7 +746,7 @@ fun WorkspaceScreen(
                     ActiveToolView.SETTINGS -> {
                         SettingsScreen(
                             viewModel = viewModel,
-                            onNavigateBack = { activeView = ActiveToolView.CHAT }
+                            onNavigateBack = { activeViewOrdinal = ActiveToolView.CHAT.ordinal }
                         )
                     }
                 }
@@ -741,21 +754,6 @@ fun WorkspaceScreen(
         }
     }
 
-    if (showModelDialog) {
-        ModelSelectorDialog(
-            selectedModel = selectedModel,
-            selectedThinking = thinkingBudget,
-            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context)) null else userQuotaSummary,
-            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
-            cliModels = cliModels,
-            modelsErrorMessage = quotaErrorMessage,
-            onModelSelected = { model, thinking, cliId ->
-                viewModel.setModel(context, model, thinking, cliId)
-                showModelDialog = false
-            },
-            onDismissRequest = { showModelDialog = false }
-        )
-    }
 }
 
 @Composable

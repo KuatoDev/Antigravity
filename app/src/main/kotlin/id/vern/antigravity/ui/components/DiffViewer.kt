@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,7 +66,8 @@ fun DiffViewer(
     onApplyChanges: () -> Unit,
     onDiscardChanges: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSaving: Boolean = false
 ) {
     val diffLines = remember(originalText, modifiedText) {
         computeDiff(originalText, modifiedText)
@@ -119,8 +121,15 @@ fun DiffViewer(
                         Text(stringResource(R.string.diff_btn_discard), fontSize = 12.sp)
                     }
 
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                     Button(
                         onClick = onApplyChanges,
+                        enabled = !isSaving,
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AntigravityGreen),
                         modifier = Modifier.height(32.dp)
@@ -139,7 +148,7 @@ fun DiffViewer(
                 .background(SemanticColors.CodeBg)
                 .horizontalScroll(hScroll)
         ) {
-            items(diffLines) { line ->
+            items(diffLines, key = { "${it.oldLineNum}:${it.newLineNum}:${it.text.hashCode()}" }) { line ->
                 val bg = when (line.type) {
                     DiffLineType.ADDED -> Color(0xFF1B3C2B)
                     DiffLineType.REMOVED -> Color(0xFF3D1E24)

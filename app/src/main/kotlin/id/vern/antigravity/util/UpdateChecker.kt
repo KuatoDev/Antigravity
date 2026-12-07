@@ -223,6 +223,58 @@ class UpdateChecker(private val context: Context) {
         return dm.enqueue(request)
     }
 
+    // UI-T3: no checksum file ships with releases today, so the APK is verified by
+    // comparing its signing certificates with the running app's own signer. An APK
+    // signed by anyone else (or one whose signer cannot be read) is refused.
+    private fun isApkSignedByUs(apkFile: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val useSigningInfo = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+            val archiveInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+                )
+            } else if (useSigningInfo) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                // API 26/27: PackageInfo.signingInfo does not exist yet; use the legacy field.
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+            @Suppress("DEPRECATION")
+            val apkSigners = if (useSigningInfo) archiveInfo?.signingInfo?.apkContentsSigners else archiveInfo?.signatures
+            if (apkSigners.isNullOrEmpty()) {
+                Log.e(TAG, "OTA APK has no signing certificates; refusing install")
+                return false
+            }
+            val ownInfo = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+            } else if (useSigningInfo) {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+            @Suppress("DEPRECATION")
+            val ownSigners = if (useSigningInfo) ownInfo?.signingInfo?.apkContentsSigners else ownInfo?.signatures
+            if (ownSigners.isNullOrEmpty()) {
+                Log.e(TAG, "Cannot read own signing certificates; refusing OTA install")
+                return false
+            }
+            val apkDigests = apkSigners.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).toList() }.toSet()
+            val ownDigests = ownSigners.map { MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).toList() }.toSet()
+            val match = apkDigests == ownDigests
+            if (!match) Log.e(TAG, "OTA APK signer does not match the installed app; refusing install")
+            match
+        } catch (e: Exception) {
+            Log.e(TAG, "OTA APK signer verification failed: ${e.message}")
+            false
+        }
+    }
+
     fun installApk(downloadId: Long) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -258,6 +310,10 @@ class UpdateChecker(private val context: Context) {
                         File(localUriString)
                     }
                     if (file.exists() && file.length() > 0) {
+                        if (!isApkSignedByUs(file)) {
+                            Log.e(TAG, "OTA APK failed signer verification; install aborted")
+                            return
+                        }
                         contentUri = FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
@@ -270,7 +326,10 @@ class UpdateChecker(private val context: Context) {
             }
 
             if (contentUri == null) {
-                contentUri = dm.getUriForDownloadedFile(downloadId)
+                // The downloaded file could not be resolved to a local path, so its
+                // signer cannot be verified — fail closed rather than installing blind.
+                Log.e(TAG, "OTA APK file could not be resolved for signer verification; install aborted")
+                return
             }
 
             if (contentUri == null) {
@@ -288,53 +347,79 @@ class UpdateChecker(private val context: Context) {
         }
     }
 
-    private fun isNewerVersion(currentVersion: String, remoteVersion: String): Boolean {
-        try {
-            val cleanCurrent = currentVersion.lowercase().replace("v", "")
-            val cleanRemote = remoteVersion.lowercase().replace("v", "")
-            val currentParts = cleanCurrent.split(".")
-            val remoteParts = cleanRemote.split(".")
-            val maxLength = maxOf(currentParts.size, remoteParts.size)
-            for (i in 0 until maxLength) {
-                val currentPart = if (i < currentParts.size) currentParts[i].toIntOrNull() ?: 0 else 0
-                val remotePart = if (i < remoteParts.size) remoteParts[i].toIntOrNull() ?: 0 else 0
-                if (remotePart > currentPart) return true
-                else if (remotePart < currentPart) return false
-            }
-            return false
-        } catch (e: Exception) {
-            return remoteVersion.replace("v", "") > currentVersion.replace("v", "")
+    // UI-T5: compare versions numerically, segment by segment. Only a leading "v"
+    // is stripped; a "v" anywhere else, or a lexical string comparison, can order
+    // versions wrongly (e.g. "1.0.10" vs "1.0.9").
+    private fun versionSegments(version: String): List<Int> {
+        val clean = version.trim().removePrefix("v").removePrefix("V")
+        return clean.split(".", "-", "_").map { segment ->
+            segment.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
         }
+    }
+
+    private fun isNewerVersion(currentVersion: String, remoteVersion: String): Boolean {
+        val currentParts = versionSegments(currentVersion)
+        val remoteParts = versionSegments(remoteVersion)
+        val maxLength = maxOf(currentParts.size, remoteParts.size)
+        for (i in 0 until maxLength) {
+            val currentPart = if (i < currentParts.size) currentParts[i] else 0
+            val remotePart = if (i < remoteParts.size) remoteParts[i] else 0
+            if (remotePart > currentPart) return true
+            else if (remotePart < currentPart) return false
+        }
+        return false
     }
 
     suspend fun trackDownloadProgress(downloadId: Long, onState: (AppUpdateState) -> Unit) {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        // UI-T4: absolute deadline so a vanished download entry can never poll forever.
+        val deadlineMs = System.currentTimeMillis() + 15 * 60 * 1000L
         var downloading = true
         while (downloading) {
-            val cursor = dm.query(DownloadManager.Query().setFilterById(downloadId))
-            if (cursor != null && cursor.moveToFirst()) {
-                val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        onState(AppUpdateState.ReadyToInstall(downloadId))
-                        downloading = false
-                    }
-                    DownloadManager.STATUS_FAILED -> {
-                        onState(AppUpdateState.Idle)
-                        downloading = false
-                    }
-                    else -> {
-                        val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                        val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                        if (total > 0) {
-                            val progress = ((downloaded * 100L) / total).toInt()
-                            onState(AppUpdateState.Downloading(progress))
+            if (System.currentTimeMillis() > deadlineMs) {
+                Log.w(TAG, "OTA download tracking timed out for $downloadId")
+                onState(AppUpdateState.Idle)
+                return
+            }
+            val cursor = try {
+                dm.query(DownloadManager.Query().setFilterById(downloadId))
+            } catch (e: Exception) {
+                Log.w(TAG, "OTA download query failed: ${e.message}")
+                onState(AppUpdateState.Idle)
+                return
+            }
+            try {
+                if (cursor != null && cursor.moveToFirst()) {
+                    val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    when (status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            onState(AppUpdateState.ReadyToInstall(downloadId))
+                            downloading = false
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            onState(AppUpdateState.Idle)
+                            downloading = false
+                        }
+                        else -> {
+                            val downloaded = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                            val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            if (total > 0) {
+                                val progress = ((downloaded * 100L) / total).toInt()
+                                onState(AppUpdateState.Downloading(progress))
+                            }
                         }
                     }
+                } else {
+                    // Download entry is gone (e.g. the user deleted it): stop polling
+                    // and report failure instead of looping forever.
+                    Log.w(TAG, "OTA download entry $downloadId no longer exists")
+                    onState(AppUpdateState.Idle)
+                    downloading = false
                 }
-                cursor.close()
+            } finally {
+                try { cursor?.close() } catch (e: Exception) {}
             }
-            delay(300)
+            if (downloading) delay(300)
         }
     }
 

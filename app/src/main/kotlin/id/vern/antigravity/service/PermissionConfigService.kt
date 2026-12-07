@@ -133,14 +133,12 @@ object PermissionConfigService {
 
                 val userSettings = root.optJSONObject("userSettings") ?: JSONObject().also { root.put("userSettings", it) }
                 userSettings.put("autoExecutionPolicy", state.autoExecutionPolicy)
-                userSettings.put("enableTerminalSandbox", false)
+                userSettings.put("enableTerminalSandbox", state.enableTerminalSandbox)
                 userSettings.put("nonWorkspaceFileAccessPolicy", state.nonWorkspaceFileAccessPolicy)
                 userSettings.put("planReviewPolicy", state.planReviewPolicy)
                 userSettings.put("securityPreset", state.securityPreset)
 
-                settingsFile.writeText(root.toString(2), Charsets.UTF_8)
-                settingsFile.setReadable(true, false)
-                settingsFile.setWritable(true, false)
+                writeTextAtomic(settingsFile, root.toString(2))
             } catch (e: Exception) {}
         }
     }
@@ -258,9 +256,7 @@ object PermissionConfigService {
             for (target in getCandidateFiles(context)) {
                 try {
                     target.parentFile?.mkdirs()
-                    target.writeText(formattedJson, Charsets.UTF_8)
-                    target.setReadable(true, false)
-                    target.setWritable(true, false)
+                    writeTextAtomic(target, formattedJson)
                 } catch (e: Exception) {}
             }
             syncSettingsJsonFiles(context, state)

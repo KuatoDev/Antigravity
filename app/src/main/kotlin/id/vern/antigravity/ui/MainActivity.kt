@@ -23,7 +23,9 @@ import androidx.compose.material3.Surface
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -73,7 +75,9 @@ class MainActivity : ComponentActivity() {
                 customAccent = customAccent
             ) {
                 val startDestination = AppDestination.SPLASH
-                var currentScreen by remember { mutableStateOf(startDestination) }
+                // UI-R7: the current destination survives process death.
+                var currentScreenOrdinal by rememberSaveable { mutableIntStateOf(startDestination.ordinal) }
+                val currentScreen = AppDestination.values()[currentScreenOrdinal]
                 val isBlurActive = DialogBlurState.isBlurActive
                 val blurRadius by animateDpAsState(
                     targetValue = if (isBlurActive) 22.dp else 0.dp,
@@ -99,7 +103,7 @@ class MainActivity : ComponentActivity() {
                                 SplashScreen(
                                     viewModel = viewModel,
                                     onNavigateToChat = {
-                                        currentScreen = AppDestination.WORKSPACE
+                                        currentScreenOrdinal = AppDestination.WORKSPACE.ordinal
                                     }
                                 )
                             }

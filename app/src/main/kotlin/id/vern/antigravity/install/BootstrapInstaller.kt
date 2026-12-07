@@ -25,6 +25,28 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 object BootstrapInstaller {
+    // UI-R1: atomic text writes (temp file in the same directory + rename) with
+    // owner-only permissions, so a crash can never leave a half-written script
+    // or config behind.
+    private fun writeTextAtomic(file: File, text: String, executable: Boolean = false) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")
+        try {
+            tmp.writeText(text, Charsets.UTF_8)
+            tmp.setReadable(true, true)
+            if (executable) {
+                tmp.setExecutable(true, true)
+                try { Os.chmod(tmp.absolutePath, 448) } catch (e: Exception) {}
+            }
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                tmp.renameTo(file)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
 
     private const val TAG = "BootstrapInstaller"
 
@@ -271,6 +293,11 @@ object BootstrapInstaller {
 
     private fun installCoreEngine(context: Context, onProgress: (String, Float) -> Unit) {
         val info = CoreUpdateManager.checkForUpdate(context)
+        val agyBin = File(engineDir(context), "bin/agy")
+        if (!info.isUpdateAvailable && agyBin.isFile) {
+            Log.i(TAG, "Core engine already up to date (${info.currentVersion}); skipping re-download")
+            return
+        }
         val result = CoreUpdateManager.downloadAndApply(context, info) { p, msg -> onProgress(msg, p) }
         if (result.isFailure) {
             throw IllegalStateException(result.exceptionOrNull()?.message ?: "Core engine download failed")
@@ -328,10 +355,10 @@ object BootstrapInstaller {
                         entryName.endsWith(".so") ||
                         entryName.contains(".so.")
                     ) {
-                        destFile.setReadable(true, false)
-                        destFile.setExecutable(true, false)
+                        destFile.setReadable(true, true)
+                        destFile.setExecutable(true, true)
                         try {
-                            Os.chmod(destFile.absolutePath, 493)
+                            Os.chmod(destFile.absolutePath, 448)
                         } catch (e: Exception) {}
                     }
                 }
@@ -401,19 +428,19 @@ object BootstrapInstaller {
                                 val relPath = name.removePrefix("assets/overlay/")
                                 if (relPath.isNotEmpty()) {
                                     val dest = File(prefix, relPath)
-                                    extractApkEntryToFile(apkZip, entry, dest, buffer)
+                                    extractApkEntryToFile(apkZip, entry, dest, buffer, prefix)
                                 }
                             } else if (name.startsWith("assets/pkg/")) {
                                 val relPath = name.removePrefix("assets/pkg/")
                                 if (relPath.isNotEmpty()) {
                                     val dest = File(File(prefix, "pkg"), relPath)
-                                    extractApkEntryToFile(apkZip, entry, dest, buffer)
+                                    extractApkEntryToFile(apkZip, entry, dest, buffer, prefix)
                                     if (relPath == "pkg") {
                                         val binPkg = File(prefix, "bin/pkg")
-                                        extractApkEntryToFile(apkZip, entry, binPkg, buffer)
+                                        extractApkEntryToFile(apkZip, entry, binPkg, buffer, prefix)
                                     } else if (relPath.startsWith("lib/")) {
                                         val binLib = File(prefix, "bin/$relPath")
-                                        extractApkEntryToFile(apkZip, entry, binLib, buffer)
+                                        extractApkEntryToFile(apkZip, entry, binLib, buffer, prefix)
                                     }
                                 }
                             }
@@ -441,11 +468,7 @@ object BootstrapInstaller {
         listOf("apt", "apt-get", "apt-cache", "apt-config", "apt-key", "apt-mark").forEach { wrapperName ->
             val target = File(binDir, wrapperName)
             try {
-                if (target.exists()) target.delete()
-                target.writeText(aptWrapper)
-                target.setReadable(true, false)
-                target.setExecutable(true, false)
-                try { Os.chmod(target.absolutePath, 493) } catch (e: Exception) {}
+                writeTextAtomic(target, aptWrapper, executable = true)
             } catch (e: Exception) {}
         }
 
@@ -459,9 +482,9 @@ object BootstrapInstaller {
                 if (!dest.exists() || dest.length() == 0L) {
                     try { f.copyTo(dest, overwrite = true) } catch (e: Exception) {}
                 }
-                dest.setReadable(true, false)
-                dest.setExecutable(true, false)
-                try { Os.chmod(dest.absolutePath, 493) } catch (e: Exception) {}
+                dest.setReadable(true, true)
+                dest.setExecutable(true, true)
+                try { Os.chmod(dest.absolutePath, 448) } catch (e: Exception) {}
             }
         }
 
@@ -469,7 +492,7 @@ object BootstrapInstaller {
         val repoConf = File(etcPkg, "repo.conf")
         if (!repoConf.exists() || repoConf.length() == 0L) {
             try {
-                repoConf.writeText(
+                writeTextAtomic(repoConf,
                     """
                     # repo.conf -- package repositories.
                     PKG_REPOS=(
@@ -487,7 +510,22 @@ object BootstrapInstaller {
         }
     }
 
-    private fun extractApkEntryToFile(apkZip: ZipFile, entry: ZipEntry, dest: File, buffer: ByteArray) {
+    private fun extractApkEntryToFile(apkZip: ZipFile, entry: ZipEntry, dest: File, buffer: ByteArray, allowedBase: File? = null) {
+        // UI-R16: same canonical-path guard as extractZipStream — a zip entry must
+        // never escape the prefix it is deployed into (e.g. via "../" in its name).
+        if (allowedBase != null) {
+            try {
+                val baseCanonical = allowedBase.canonicalPath
+                val destCanonical = dest.canonicalPath
+                if (destCanonical != baseCanonical && !destCanonical.startsWith("$baseCanonical/")) {
+                    Log.w(TAG, "Refused to extract APK entry outside prefix: ${entry.name}")
+                    return
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not validate APK entry path: ${entry.name}")
+                return
+            }
+        }
         if (entry.isDirectory) {
             dest.mkdirs()
         } else {
@@ -506,9 +544,9 @@ object BootstrapInstaller {
                 }
             }
             if (dest.parentFile?.name == "bin" || dest.name.endsWith(".sh") || dest.name == "pkg") {
-                dest.setReadable(true, false)
-                dest.setExecutable(true, false)
-                try { Os.chmod(dest.absolutePath, 493) } catch (e: Exception) {}
+                dest.setReadable(true, true)
+                dest.setExecutable(true, true)
+                try { Os.chmod(dest.absolutePath, 448) } catch (e: Exception) {}
             }
         }
     }
@@ -524,9 +562,9 @@ object BootstrapInstaller {
                     }
                 }
                 if (targetDir.parentFile?.name == "bin" || targetDir.name.endsWith(".sh")) {
-                    targetDir.setReadable(true, false)
-                    targetDir.setExecutable(true, false)
-                    try { Os.chmod(targetDir.absolutePath, 493) } catch (e: Exception) {}
+                    targetDir.setReadable(true, true)
+                    targetDir.setExecutable(true, true)
+                    try { Os.chmod(targetDir.absolutePath, 448) } catch (e: Exception) {}
                 }
             } else {
                 targetDir.mkdirs()
@@ -549,9 +587,9 @@ object BootstrapInstaller {
         } else {
             source.copyTo(destination, overwrite = true)
             if (destination.parentFile?.name == "bin" || destination.name.endsWith(".sh")) {
-                destination.setReadable(true, false)
-                destination.setExecutable(true, false)
-                try { Os.chmod(destination.absolutePath, 493) } catch (e: Exception) {}
+                destination.setReadable(true, true)
+                destination.setExecutable(true, true)
+                try { Os.chmod(destination.absolutePath, 448) } catch (e: Exception) {}
             }
         }
     }
@@ -588,11 +626,7 @@ object BootstrapInstaller {
         """.trimIndent() + "\n"
 
         try {
-            agyWrapper.parentFile?.mkdirs()
-            agyWrapper.writeText(scriptContent, Charsets.UTF_8)
-            agyWrapper.setReadable(true, false)
-            agyWrapper.setExecutable(true, false)
-            try { Os.chmod(agyWrapper.absolutePath, 493) } catch (e: Exception) {}
+            writeTextAtomic(agyWrapper, scriptContent, executable = true)
             Log.i(TAG, "Created agy wrapper at ${agyWrapper.absolutePath} with system sh interpreter")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to create agy wrapper: ${e.message}")
@@ -606,30 +640,24 @@ object BootstrapInstaller {
         val hostsFile = File(filesDir, "hosts")
         val hostsContent = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
         try {
-            resolvFile.writeText(resolvContent, Charsets.UTF_8)
-            resolvFile.setReadable(true, false)
+            writeTextAtomic(resolvFile, resolvContent)
             File(File(filesDir, "home"), "resolv.conf").apply {
                 parentFile?.mkdirs()
-                writeText(resolvContent, Charsets.UTF_8)
-                setReadable(true, false)
+                writeTextAtomic(this, resolvContent)
             }
             File(File(filesDir, "usr/etc"), "resolv.conf").apply {
                 parentFile?.mkdirs()
-                writeText(resolvContent, Charsets.UTF_8)
-                setReadable(true, false)
+                writeTextAtomic(this, resolvContent)
             }
 
-            hostsFile.writeText(hostsContent, Charsets.UTF_8)
-            hostsFile.setReadable(true, false)
+            writeTextAtomic(hostsFile, hostsContent)
             File(File(filesDir, "home"), "hosts").apply {
                 parentFile?.mkdirs()
-                writeText(hostsContent, Charsets.UTF_8)
-                setReadable(true, false)
+                writeTextAtomic(this, hostsContent)
             }
             File(File(filesDir, "usr/etc"), "hosts").apply {
                 parentFile?.mkdirs()
-                writeText(hostsContent, Charsets.UTF_8)
-                setReadable(true, false)
+                writeTextAtomic(this, hostsContent)
             }
         } catch (e: Exception) {}
 
@@ -643,9 +671,9 @@ object BootstrapInstaller {
                     replaceAll = true
                 )
                 if (restored) {
-                    agyBin.setReadable(true, false)
-                    agyBin.setExecutable(true, false)
-                    try { Os.chmod(agyBin.absolutePath, 493) } catch (e: Exception) {}
+                    agyBin.setReadable(true, true)
+                    agyBin.setExecutable(true, true)
+                    try { Os.chmod(agyBin.absolutePath, 448) } catch (e: Exception) {}
                     Log.i(TAG, "Reverted legacy /sdcard/dns.conf in agy binary back to clean state")
                 }
             } catch (e: Exception) {}
@@ -685,9 +713,9 @@ object BootstrapInstaller {
                 }
 
                 if (modified) {
-                    libcFile.setReadable(true, false)
-                    libcFile.setExecutable(true, false)
-                    try { Os.chmod(libcFile.absolutePath, 493) } catch (e: Exception) {}
+                    libcFile.setReadable(true, true)
+                    libcFile.setExecutable(true, true)
+                    try { Os.chmod(libcFile.absolutePath, 448) } catch (e: Exception) {}
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed patching ${libcFile.absolutePath}: ${e.message}")
@@ -803,14 +831,14 @@ object BootstrapInstaller {
         for (dir in dirs) {
             if (dir.isDirectory) {
                 dir.listFiles()?.forEach { file ->
-                    file.setReadable(true, false)
+                    file.setReadable(true, true)
                     val name = file.name
                     if (name.endsWith(".so") || name.contains(".so.") ||
                         dir.name == "bin" || dir.name == "libexec" || dir.name == "git-core" ||
                         name.endsWith(".sh") || name == "pkg" || name == "agy"
                     ) {
-                        file.setExecutable(true, false)
-                        try { Os.chmod(file.absolutePath, 493) } catch (e: Exception) {}
+                        file.setExecutable(true, true)
+                        try { Os.chmod(file.absolutePath, 448) } catch (e: Exception) {}
                     }
                 }
             }
@@ -874,9 +902,9 @@ object TermuxShebangRewriter {
         if (modified != content) {
             return try {
                 file.writeText(modified, Charsets.UTF_8)
-                file.setReadable(true, false)
-                file.setExecutable(true, false)
-                try { Os.chmod(file.absolutePath, 493) } catch (e: Exception) {}
+                file.setReadable(true, true)
+                file.setExecutable(true, true)
+                try { Os.chmod(file.absolutePath, 448) } catch (e: Exception) {}
                 true
             } catch (e: Exception) {
                 Log.w(TAG, "Failed writing rewritten file ${file.name}: ${e.message}")

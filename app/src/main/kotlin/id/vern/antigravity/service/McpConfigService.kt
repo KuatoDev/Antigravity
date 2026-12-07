@@ -178,9 +178,7 @@ object McpConfigService {
             for (target in getCandidateFiles(context)) {
                 try {
                     target.parentFile?.mkdirs()
-                    target.writeText(jsonStr, Charsets.UTF_8)
-                    target.setReadable(true, false)
-                    target.setWritable(true, false)
+                    writeTextAtomic(target, jsonStr)
                 } catch (e: Exception) {}
             }
             Log.i(TAG, "Saved MCP server ${server.name} to mcp_config.json")
@@ -204,9 +202,7 @@ object McpConfigService {
 
             for (target in getCandidateFiles(context)) {
                 try {
-                    target.writeText(jsonStr, Charsets.UTF_8)
-                    target.setReadable(true, false)
-                    target.setWritable(true, false)
+                    writeTextAtomic(target, jsonStr)
                 } catch (e: Exception) {}
             }
             Log.i(TAG, "Deleted MCP server $serverName")
@@ -234,9 +230,7 @@ object McpConfigService {
             for (target in getCandidateFiles(context)) {
                 try {
                     target.parentFile?.mkdirs()
-                    target.writeText(rawJson, Charsets.UTF_8)
-                    target.setReadable(true, false)
-                    target.setWritable(true, false)
+                    writeTextAtomic(target, rawJson)
                 } catch (e: Exception) {}
             }
             true

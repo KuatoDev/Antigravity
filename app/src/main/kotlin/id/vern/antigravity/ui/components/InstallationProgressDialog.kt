@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -142,7 +143,7 @@ fun InstallationProgressDialog(
                             .fillMaxSize()
                             .padding(8.dp)
                     ) {
-                        items(progress.lines) { line ->
+                        itemsIndexed(progress.lines, key = { index, _ -> index }) { _, line ->
                             val textColor = when {
                                 line.isCommand -> AntigravityGreen
                                 line.isError || line.text.contains("error", ignoreCase = true) || line.text.contains("failed", ignoreCase = true) || line.text.contains("fatal", ignoreCase = true) -> AntigravityRed

@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -291,6 +292,7 @@ fun ModelSelectorDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     displayedModels.forEach { model ->
+                        key(model.id) {
                         val isSelected = model.id.equals(selectedModel, ignoreCase = true) ||
                                 model.name.equals(selectedModel, ignoreCase = true) ||
                                 model.cliId == selectedModel ||
@@ -484,6 +486,7 @@ fun ModelSelectorDialog(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

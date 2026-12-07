@@ -172,6 +172,10 @@
     <string name="auth_mode_oauth_risk_continue">Lanjut, saya terima risikonya</string>
     <string name="auth_mode_oauth_risk_continue_wait">Lanjut dalam %1$d dtk</string>
 
+    <string name="chat_time_just_now">Baru saja</string>
+    <string name="chat_time_minutes_short">%1$dmnt</string>
+    <string name="chat_time_hours_short">%1$d jam</string>
+    <string name="chat_time_days_short">%1$d hari</string>
     <string name="chat_new_conversation">Percakapan Baru</string>
 
     <string name="model_btn_view_usage">Lihat Batas Pemakaian</string>

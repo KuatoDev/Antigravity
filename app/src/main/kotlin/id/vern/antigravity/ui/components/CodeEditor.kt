@@ -66,7 +66,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
@@ -133,7 +135,9 @@ fun CodeEditor(
     onToggleDiff: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var textContent by remember(tab.id) { mutableStateOf(tab.content) }
+    // UI-S8: undo history is capped (100 full-document snapshots max) so typing
+    // in a large file cannot grow memory without bound.
+    var textContent by remember(tab.id) { mutableStateOf(TextFieldValue(tab.content)) }
     var history by remember(tab.id) { mutableStateOf(listOf(tab.content)) }
     var historyIndex by remember(tab.id) { mutableStateOf(0) }
 
@@ -155,8 +159,8 @@ fun CodeEditor(
         }
     }
 
-    val isDirty = textContent != tab.originalContent
-    val lines = textContent.split("\n")
+    val isDirty = textContent.text != tab.originalContent
+    val lines = textContent.text.split("\n")
     val lineCount = lines.size
     val lineNumbersText = remember(lineCount) {
         (1..lineCount).joinToString("\n")
@@ -264,7 +268,7 @@ fun CodeEditor(
                         }
                     }
 
-                    if (!isPreviewMode && tab.originalContent.isNotBlank() && tab.originalContent != textContent) {
+                    if (!isPreviewMode && tab.originalContent.isNotBlank() && tab.originalContent != textContent.text) {
                         IconButton(
                             onClick = onToggleDiff,
                             modifier = Modifier.size(34.dp)
@@ -283,7 +287,7 @@ fun CodeEditor(
                             onClick = {
                                 if (historyIndex > 0) {
                                     historyIndex--
-                                    textContent = history[historyIndex]
+                                    textContent = TextFieldValue(history[historyIndex], TextRange(history[historyIndex].length))
                                 }
                             },
                             enabled = historyIndex > 0,
@@ -300,7 +304,7 @@ fun CodeEditor(
                             onClick = {
                                 if (historyIndex < history.size - 1) {
                                     historyIndex++
-                                    textContent = history[historyIndex]
+                                    textContent = TextFieldValue(history[historyIndex], TextRange(history[historyIndex].length))
                                 }
                             },
                             enabled = historyIndex < history.size - 1,
@@ -316,9 +320,9 @@ fun CodeEditor(
 
                     Button(
                         onClick = {
-                            onSaveFile(tab.file, textContent)
-                            tab.content = textContent
-                            tab.originalContent = textContent
+                            onSaveFile(tab.file, textContent.text)
+                            tab.content = textContent.text
+                            tab.originalContent = textContent.text
                         },
                         enabled = isDirty,
                         shape = RoundedCornerShape(8.dp),
@@ -361,10 +365,10 @@ fun CodeEditor(
                             AndroidView(
                                 factory = { ctx ->
                                     PreviewWebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.allowFileAccess = true
-                                        settings.allowContentAccess = true
+                                        settings.javaScriptEnabled = true // required by marked.js
+                                        settings.domStorageEnabled = false
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
                                         settings.useWideViewPort = true
                                         settings.loadWithOverviewMode = true
                                         settings.builtInZoomControls = false
@@ -392,10 +396,10 @@ fun CodeEditor(
                                     }
                                 },
                                 update = { webView ->
-                                    val contentKey = "${tab.id}_${tab.file.lastModified()}_${textContent.hashCode()}_$isDark"
+                                    val contentKey = "${tab.id}_${tab.file.lastModified()}_${textContent.text.hashCode()}_$isDark"
                                     if (webView.tag != contentKey) {
                                         webView.tag = contentKey
-                                        val escapedMarkdown = JSONObject.quote(textContent)
+                                        val escapedMarkdown = JSONObject.quote(textContent.text)
                                         val htmlData = """
                                             <!DOCTYPE html>
                                             <html>
@@ -495,8 +499,10 @@ fun CodeEditor(
                                             </body>
                                             </html>
                                         """.trimIndent()
-                                        val baseUrl = tab.file.parentFile?.let { "file://${it.absolutePath}/" }
-                                        webView.loadDataWithBaseURL(baseUrl, htmlData, "text/html", "UTF-8", null)
+                                        // UI-S17: Markdown still needs JS (marked.js), but it runs
+                                        // on an isolated https://localhost origin with no file
+                                        // access, so a crafted document cannot reach local files.
+                                        webView.loadDataWithBaseURL("https://localhost/", htmlData, "text/html", "UTF-8", null)
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize()
@@ -512,10 +518,12 @@ fun CodeEditor(
                             AndroidView(
                                 factory = { ctx ->
                                     PreviewWebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.allowFileAccess = true
-                                        settings.allowContentAccess = true
+                                        // UI-S17: raw HTML/SVG from the workspace renders with
+                                        // JavaScript and file access disabled, on about:blank.
+                                        settings.javaScriptEnabled = false
+                                        settings.domStorageEnabled = false
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
                                         settings.useWideViewPort = true
                                         settings.loadWithOverviewMode = true
                                         settings.builtInZoomControls = false
@@ -535,14 +543,13 @@ fun CodeEditor(
                                     }
                                 },
                                 update = { webView ->
-                                    val contentKey = "${tab.id}_${tab.file.lastModified()}_${textContent.hashCode()}"
+                                    val contentKey = "${tab.id}_${tab.file.lastModified()}_${textContent.text.hashCode()}"
                                     if (webView.tag != contentKey) {
                                         webView.tag = contentKey
                                         val mimeType = if (isSvg) "image/svg+xml" else "text/html"
-                                        val baseUrl = tab.file.parentFile?.let { "file://${it.absolutePath}/" }
                                         webView.loadDataWithBaseURL(
-                                            baseUrl,
-                                            textContent,
+                                            null,
+                                            textContent.text,
                                             mimeType,
                                             "UTF-8",
                                             null
@@ -578,7 +585,7 @@ fun CodeEditor(
                                 .verticalScroll(rememberScrollState())
                                 .padding(16.dp)
                         ) {
-                            Text(text = textContent, style = MaterialTheme.typography.bodyMedium)
+                            Text(text = textContent.text, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -620,10 +627,11 @@ fun CodeEditor(
                     ) {
                         BasicTextField(
                             value = textContent,
-                            onValueChange = { newText ->
-                                textContent = newText
+                            onValueChange = { newValue ->
+                                val newText = newValue.text
+                                textContent = newValue
                                 if (history.isEmpty() || history.last() != newText) {
-                                    history = history.take(historyIndex + 1) + newText
+                                    history = (history.take(historyIndex + 1) + newText).takeLast(100)
                                     historyIndex = history.size - 1
                                 }
                             },
@@ -665,7 +673,17 @@ fun CodeEditor(
                             color = Color(0xFF21262D),
                             modifier = Modifier.clickable {
                                 val insertion = if (sym == "Tab") "    " else sym
-                                textContent += insertion
+                                val current = textContent
+                                val sel = current.selection
+                                val start = sel.start.coerceIn(0, current.text.length)
+                                val end = sel.end.coerceIn(0, current.text.length)
+                                val newText = current.text.replaceRange(start, end, insertion)
+                                val newCursor = start + insertion.length
+                                textContent = TextFieldValue(newText, TextRange(newCursor))
+                                if (history.isEmpty() || history.last() != newText) {
+                                    history = (history.take(historyIndex + 1) + newText).takeLast(100)
+                                    historyIndex = history.size - 1
+                                }
                             }
                         ) {
                             Text(

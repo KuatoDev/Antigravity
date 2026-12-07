@@ -11,6 +11,8 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import org.json.JSONObject
 
@@ -24,6 +26,51 @@ data class CoreUpdateInfo(
 
 object CoreUpdateManager {
     private const val TAG = "CoreUpdateManager"
+    private const val PROCESS_TIMEOUT_SECONDS = 30L
+
+    /** Runs [pb] with stderr discarded and a hard timeout. Returns (exitCode, stdout). -1 on timeout. */
+    private fun runProcess(pb: ProcessBuilder, timeoutSeconds: Long = PROCESS_TIMEOUT_SECONDS): Pair<Int, String> {
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD)
+        val proc = pb.start()
+        val outSb = StringBuilder()
+        val readerThread = Thread {
+            try {
+                proc.inputStream.bufferedReader().use { r ->
+                    var line: String?
+                    while (r.readLine().also { line = it } != null) {
+                        outSb.append(line).append('\n')
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        readerThread.isDaemon = true
+        readerThread.start()
+        val finished = try {
+            proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            false
+        }
+        if (!finished) {
+            try { proc.destroyForcibly() } catch (_: Exception) {}
+            readerThread.join(2000)
+            return Pair(-1, outSb.toString().trim())
+        }
+        readerThread.join(5000)
+        return Pair(proc.exitValue(), outSb.toString().trim())
+    }
+
+    private fun sha512Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-512")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            var read: Int
+            while (input.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
     const val MANIFEST_URL = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json"
 
     fun getCurrentVersion(context: Context): String {
@@ -46,10 +93,8 @@ object CoreUpdateManager {
                     .joinToString(":")
                 val pb = ProcessBuilder(ldBin.absolutePath, "--library-path", libPaths, targetBin.absolutePath, "--version")
                 pb.environment().remove("LD_PRELOAD")
-                val proc = pb.start()
-                val out = proc.inputStream.bufferedReader().readText().trim()
-                proc.waitFor()
-                if (proc.exitValue() == 0 && out.isNotEmpty()) {
+                val (exitCode, out) = runProcess(pb)
+                if (exitCode == 0 && out.isNotEmpty()) {
                     return out
                 }
             } catch (e: Exception) {
@@ -163,6 +208,26 @@ object CoreUpdateManager {
                 throw IllegalStateException("Failed downloading core engine after $maxAttempts attempts: ${lastDownloadError?.message}", lastDownloadError)
             }
 
+            // UI-K2: verify the SHA-512 from the manifest BEFORE extraction. Fail closed
+            // when the manifest carries no hash or the hash does not match.
+            onProgress(0.65f, "Verifying download integrity...")
+            val expectedSha512 = updateInfo.sha512.trim().lowercase()
+            if (expectedSha512.isBlank()) {
+                tarGzFile.delete()
+                return Result.failure(Exception("Core update manifest carries no SHA-512 hash; refusing to install unverified binary"))
+            }
+            val actualSha512 = try {
+                sha512Hex(tarGzFile)
+            } catch (e: Exception) {
+                tarGzFile.delete()
+                return Result.failure(Exception("Could not hash downloaded core archive: ${e.message}"))
+            }
+            if (actualSha512 != expectedSha512) {
+                tarGzFile.delete()
+                Log.e(TAG, "Core update SHA-512 mismatch: expected $expectedSha512, got $actualSha512")
+                return Result.failure(Exception("Downloaded core archive failed SHA-512 verification"))
+            }
+
             onProgress(0.70f, "Extracting binary package...")
             var extracted = extractTarGzMember(tarGzFile, "antigravity", stagingFile)
             if (!extracted) {
@@ -176,7 +241,10 @@ object CoreUpdateManager {
                         cacheDir.absolutePath,
                         "antigravity"
                     )
-                    pb.start().waitFor()
+                    val (tarExit, _) = runProcess(pb, timeoutSeconds = 120L)
+                    if (tarExit != 0) {
+                        Log.w(TAG, "tar fallback extraction failed with exit $tarExit")
+                    }
                     val fallbackFile = File(cacheDir, "antigravity")
                     if (fallbackFile.isFile) {
                         fallbackFile.copyTo(stagingFile, overwrite = true)
@@ -235,9 +303,7 @@ object CoreUpdateManager {
                 .joinToString(":")
             val pb = ProcessBuilder(ldBin.absolutePath, "--library-path", libPaths, agyBin.absolutePath, "--version")
             pb.environment().remove("LD_PRELOAD")
-            val proc = pb.start()
-            val verifyOut = proc.inputStream.bufferedReader().readText().trim()
-            val exitCode = proc.waitFor()
+            val (exitCode, verifyOut) = runProcess(pb, timeoutSeconds = 60L)
 
             if (exitCode != 0) {
                 Log.e(TAG, "Smoke test failed with code $exitCode ($verifyOut), rolling back...")
@@ -247,6 +313,8 @@ object CoreUpdateManager {
                     agyBin.setExecutable(true, false)
                     try { Os.chmod(agyBin.absolutePath, 493) } catch (e: Exception) {}
                 }
+                if (stagingFile.exists()) stagingFile.delete()
+                if (tarGzFile.exists()) tarGzFile.delete()
                 return Result.failure(Exception("Smoke test failed: $verifyOut"))
             }
 

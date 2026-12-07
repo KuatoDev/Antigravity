@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,10 +97,12 @@ fun SplashScreen(
     val bootErrorDetail by viewModel.bootErrorDetail.collectAsStateWithLifecycle()
     val setupProgress by viewModel.setupProgress.collectAsStateWithLifecycle()
 
-    var hasStoragePermission by remember {
+    // UI-R17: single boot trigger (LaunchedEffect below) + saveable flags, so a
+    // process death does not re-run boot from scratch via a second trigger.
+    var hasStoragePermission by rememberSaveable {
         mutableStateOf(PermissionHelper.hasStoragePermission(context))
     }
-    var hasTriggeredBoot by remember { mutableStateOf(false) }
+    var hasTriggeredBoot by rememberSaveable { mutableStateOf(false) }
 
     var pendingStorageLaunch by remember { mutableStateOf(false) }
 
@@ -163,13 +166,12 @@ fun SplashScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        // UI-R17: ON_RESUME only refreshes the permission flag; it no longer
+        // triggers boot (the LaunchedEffect below is the single trigger).
         val observer = LifecycleEventObserver { lifecycleOwner, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val granted = PermissionHelper.hasStoragePermission(context)
                 hasStoragePermission = granted
-                if (granted) {
-                    triggerEngineBoot()
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

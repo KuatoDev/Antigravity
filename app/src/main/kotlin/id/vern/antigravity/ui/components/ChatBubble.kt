@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -71,9 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,7 +108,10 @@ fun ChatBubble(
     onOpenTerminal: (String) -> Unit = {},
     onUndoPrompt: (ChatMessage) -> Unit = {},
     isPinnedExecuting: Boolean = false,
-    isExecuting: Boolean = false
+    isExecuting: Boolean = false,
+    // UI-R11: elapsed seconds come from ONE ticker owned by the message list
+    // (ChatScreen), not from a per-bubble while(true) loop.
+    nowMs: Long = System.currentTimeMillis()
 ) {
     val context = LocalContext.current
     val isUser = message.role == MessageRole.USER
@@ -423,17 +425,7 @@ fun ChatBubble(
                             val thoughtDetail = message.thinking
 
                             if (!hasThoughtInSteps && (isSending || !thoughtDetail.isNullOrBlank())) {
-                                var liveElapsedSeconds by remember(message.id) {
-                                    mutableIntStateOf(((System.currentTimeMillis() - message.timestamp) / 1000L).coerceAtLeast(1L).toInt())
-                                }
-                                LaunchedEffect(message.id, isSending) {
-                                    if (isSending) {
-                                        while (true) {
-                                            liveElapsedSeconds = ((System.currentTimeMillis() - message.timestamp) / 1000L).coerceAtLeast(1L).toInt()
-                                            delay(1000L)
-                                        }
-                                    }
-                                }
+                                val liveElapsedSeconds = ((nowMs - message.timestamp) / 1000L).coerceAtLeast(1L).toInt()
                                 val thoughtTitleText = if (isSending) {
                                     stringResource(R.string.chat_thought_title, liveElapsedSeconds)
                                 } else {
@@ -522,6 +514,7 @@ fun ChatBubble(
 
                             if (message.steps.isNotEmpty()) {
                                 AgentExecutionStepsView(
+                                    nowMs = nowMs,
                                     steps = message.steps,
                                     isSending = isSending,
                                     verboseThinking = verboseThinking,
@@ -1033,15 +1026,16 @@ fun ReviewChangesDialog(
                                                 .fillMaxWidth()
                                                 .heightIn(max = 240.dp)
                                         ) {
-                                            val scrollState = rememberScrollState()
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .verticalScroll(scrollState)
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            ) {
-                                                if (file.diff.isNotBlank()) {
-                                                    file.diff.lines().forEach { diffLine ->
+                                            // UI-R11: one lazy list instead of one Text per
+                                            // diff line composed eagerly.
+                                            if (file.diff.isNotBlank()) {
+                                                val diffLines = remember(file.diff) { file.diff.lines() }
+                                                LazyColumn(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                ) {
+                                                    itemsIndexed(diffLines, key = { index, _ -> index }) { _, diffLine ->
                                                         val (bgColor, textColor) = when {
                                                             diffLine.startsWith("+") && !diffLine.startsWith("+++") -> {
                                                                 Color(0xFF14301B) to Color(0xFF81C784)
@@ -1067,14 +1061,15 @@ fun ReviewChangesDialog(
                                                                 .padding(horizontal = 4.dp, vertical = 0.5.dp)
                                                         )
                                                     }
-                                                } else {
-                                                    Text(
-                                                        text = stringResource(R.string.chat_no_changes),
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
                                                 }
+                                            } else {
+                                                Text(
+                                                    text = stringResource(R.string.chat_no_changes),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                                )
                                             }
                                         }
                                     }
@@ -1095,7 +1090,8 @@ fun AgentExecutionStepsView(
     modifier: Modifier = Modifier,
     verboseThinking: Boolean = false,
     onOpenFile: (String) -> Unit = {},
-    onOpenTerminal: (String) -> Unit = {}
+    onOpenTerminal: (String) -> Unit = {},
+    nowMs: Long = System.currentTimeMillis()
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1116,19 +1112,15 @@ fun AgentExecutionStepsView(
                         animationSpec = tween(durationMillis = 200),
                         label = "thoughtRot"
                     )
-                    var liveStepSeconds by remember(step.id) {
-                        mutableIntStateOf((step.durationSeconds ?: 1).coerceAtLeast(1))
+                    // UI-R11: derived from the shared list ticker; the step start is
+                    // remembered once so the count keeps running without a local loop.
+                    val stepStartMs = remember(step.id) {
+                        System.currentTimeMillis() - ((step.durationSeconds ?: 1).coerceAtLeast(1) * 1000L)
                     }
-                    LaunchedEffect(step.id, step.isCompleted) {
-                        if (!step.isCompleted) {
-                            val startMs = System.currentTimeMillis() - (liveStepSeconds * 1000L)
-                            while (true) {
-                                liveStepSeconds = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L).toInt()
-                                delay(1000L)
-                            }
-                        } else if (step.durationSeconds != null) {
-                            liveStepSeconds = step.durationSeconds
-                        }
+                    val liveStepSeconds = if (!step.isCompleted) {
+                        ((nowMs - stepStartMs) / 1000L).coerceAtLeast(1L).toInt()
+                    } else {
+                        step.durationSeconds ?: 1
                     }
                     val stepThoughtTitle = when {
                         !step.isCompleted -> stringResource(R.string.chat_thought_title, liveStepSeconds)

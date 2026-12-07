@@ -117,8 +117,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -200,16 +202,17 @@ fun ChatScreen(
     val pendingInputText by viewModel.pendingInputText.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
 
-    var showMenuDropdown by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showDetailsBottomSheet by remember { mutableStateOf(false) }
-    var detailsBottomSheetTab by remember { mutableIntStateOf(0) }
-    var fileToOpenInEditor by remember { mutableStateOf<String?>(null) }
+    var showMenuDropdown by rememberSaveable { mutableStateOf(false) }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var showDetailsBottomSheet by rememberSaveable { mutableStateOf(false) }
+    var detailsBottomSheetTab by rememberSaveable { mutableIntStateOf(0) }
+    var fileToOpenInEditor by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSubagent by remember { mutableStateOf<RunningSubagent?>(null) }
-    var showSettingsBottomSheet by remember { mutableStateOf(false) }
-    var showSkillsDialog by remember { mutableStateOf(false) }
-    var showPluginsDialog by remember { mutableStateOf(false) }
-    var settingsInitialPage by remember { mutableStateOf(SettingsPage.MAIN) }
+    var showSettingsBottomSheet by rememberSaveable { mutableStateOf(false) }
+    var showSkillsDialog by rememberSaveable { mutableStateOf(false) }
+    var showPluginsDialog by rememberSaveable { mutableStateOf(false) }
+    var settingsInitialPageOrdinal by rememberSaveable { mutableIntStateOf(SettingsPage.MAIN.ordinal) }
+    val settingsInitialPage = SettingsPage.values()[settingsInitialPageOrdinal]
     val listState = rememberLazyListState()
     val terminalReq by viewModel.openTerminalRequest.collectAsStateWithLifecycle()
 
@@ -231,14 +234,14 @@ fun ChatScreen(
 
     LaunchedEffect(openSettingsRequestTrigger) {
         if (openSettingsRequestTrigger > 0) {
-            settingsInitialPage = SettingsPage.MAIN
+            settingsInitialPageOrdinal = SettingsPage.MAIN.ordinal
             showSettingsBottomSheet = true
         }
     }
 
     LaunchedEffect(Unit) {
         viewModel.openApiKeySettings.collect {
-            settingsInitialPage = SettingsPage.ACCOUNT
+            settingsInitialPageOrdinal = SettingsPage.ACCOUNT.ordinal
             showSettingsBottomSheet = true
         }
     }
@@ -289,12 +292,12 @@ fun ChatScreen(
     val projectSortOrder by viewModel.projectSortOrder.collectAsStateWithLifecycle()
     val currentWorkspace by viewModel.workspacePath.collectAsStateWithLifecycle()
 
-    var showSortMenu by remember { mutableStateOf(false) }
-    var showNewProjectDialog by remember { mutableStateOf(false) }
-    var newProjectName by remember { mutableStateOf("") }
+    var showSortMenu by rememberSaveable { mutableStateOf(false) }
+    var showNewProjectDialog by rememberSaveable { mutableStateOf(false) }
+    var newProjectName by rememberSaveable { mutableStateOf("") }
     var chosenDestinationFolder by remember { mutableStateOf<File?>(null) }
 
-    var isPinnedExpanded by remember { mutableStateOf(true) }
+    var isPinnedExpanded by rememberSaveable { mutableStateOf(true) }
     val pinnedArrowRotation by animateFloatAsState(
         targetValue = if (isPinnedExpanded) 0f else -90f,
         animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
@@ -440,7 +443,8 @@ fun ChatScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (chosenDestinationFolder != null) {
-                                stringResource(R.string.dialog_create_project_dest_label, chosenDestinationFolder!!.name)
+                                val destFolder = chosenDestinationFolder
+                                if (destFolder != null) stringResource(R.string.dialog_create_project_dest_label, destFolder.name) else ""
                             } else {
                                 stringResource(R.string.dialog_create_project_pick_folder_btn)
                             },
@@ -709,7 +713,7 @@ fun ChatScreen(
                                                         fontSize = 12.sp
                                                     )
                                                     Spacer(modifier = Modifier.width(2.dp))
-                                                    var showConvoMenu by remember { mutableStateOf(false) }
+                                                    var showConvoMenu by remember(convo.id) { mutableStateOf(false) }
                                                     Box {
                                                         IconButton(
                                                             onClick = { showConvoMenu = true },
@@ -1026,7 +1030,7 @@ fun ChatScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                                         )
                                                         Spacer(modifier = Modifier.width(2.dp))
-                                                        var showProjectConvoMenu by remember { mutableStateOf(false) }
+                                                        var showProjectConvoMenu by remember(c.id) { mutableStateOf(false) }
                                                         Box {
                                                             IconButton(
                                                                 onClick = { showProjectConvoMenu = true },
@@ -1155,7 +1159,7 @@ fun ChatScreen(
                                                         fontSize = 12.sp
                                                     )
                                                     Spacer(modifier = Modifier.width(2.dp))
-                                                    var showUnpinnedMenu by remember { mutableStateOf(false) }
+                                                    var showUnpinnedMenu by remember(convo.id) { mutableStateOf(false) }
                                                     Box {
                                                         IconButton(
                                                             onClick = { showUnpinnedMenu = true },
@@ -1217,7 +1221,7 @@ fun ChatScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 scope.launch { drawerState.close() }
-                                settingsInitialPage = SettingsPage.ACCOUNT
+                                settingsInitialPageOrdinal = SettingsPage.ACCOUNT.ordinal
                                 showSettingsBottomSheet = true
                             }
                     ) {
@@ -1258,21 +1262,25 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else stringResource(R.string.account_sign_in_title),
+                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_sign_in_title),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
                                 )
-                                Text(
-                                    text = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_tap_to_sign_in),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                // UI-R13: in Gemini API key mode there is no Google
+                                // sign-in to invite the user to.
+                                if (!(userEmail == null && AuthModeStore.isGeminiKeyMode(context))) {
+                                    Text(
+                                        text = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_tap_to_sign_in),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_btn_sign_in),
+                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_btn_sign_in),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1289,7 +1297,7 @@ fun ChatScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 scope.launch { drawerState.close() }
-                                settingsInitialPage = SettingsPage.MAIN
+                                settingsInitialPageOrdinal = SettingsPage.MAIN.ordinal
                                 showSettingsBottomSheet = true
                             }
                     ) {
@@ -1317,7 +1325,7 @@ fun ChatScreen(
     ) {
         val resolvedConversationTitle = if (
             conversationTitle.isNotBlank() &&
-            conversationTitle != "New Conversation" &&
+            conversationTitle != stringResource(R.string.chat_new_conversation) &&
             conversationTitle != "Antigravity -Android"
         ) {
             conversationTitle
@@ -1736,6 +1744,16 @@ fun ChatScreen(
                                 }
                             }
                         } else {
+                            // UI-R11: ONE shared 1s ticker for all bubbles, owned by this list.
+                            // It only runs while a turn is executing; bubbles derive their
+                            // elapsed seconds from it instead of running a loop each.
+                            var elapsedTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                            LaunchedEffect(isExecuting) {
+                                while (isExecuting) {
+                                    delay(1000L)
+                                    elapsedTickMs = System.currentTimeMillis()
+                                }
+                            }
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
@@ -1756,7 +1774,8 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
-                                            isExecuting = isExecuting
+                                            isExecuting = isExecuting,
+                                            nowMs = elapsedTickMs
                                         )
                                     }
 
@@ -1778,7 +1797,8 @@ fun ChatScreen(
                                                     viewModel.undoPrompt(context, userMsgToUndo)
                                                 },
                                                 isPinnedExecuting = true,
-                                                isExecuting = isExecuting
+                                                isExecuting = isExecuting,
+                                            nowMs = elapsedTickMs
                                             )
                                         }
                                     }
@@ -1794,7 +1814,8 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
-                                            isExecuting = isExecuting
+                                            isExecuting = isExecuting,
+                                            nowMs = elapsedTickMs
                                         )
                                     }
                                 } else {
@@ -1809,7 +1830,8 @@ fun ChatScreen(
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
                                             },
-                                            isExecuting = isExecuting
+                                            isExecuting = isExecuting,
+                                            nowMs = elapsedTickMs
                                         )
                                     }
                                 }
@@ -2068,17 +2090,15 @@ fun ChatScreen(
         )
     }
 
-    if (selectedSubagent != null) {
+    val activeSubagent = selectedSubagent
+    if (activeSubagent != null) {
         SubagentChatBottomSheet(
-            subagent = selectedSubagent!!,
+            subagent = activeSubagent,
             viewModel = viewModel,
             onDismissRequest = { selectedSubagent = null },
             onOpenFullScreen = {
-                val target = selectedSubagent
                 selectedSubagent = null
-                if (target != null) {
-                    viewModel.openSubagentAsActiveConversation(context, target)
-                }
+                viewModel.openSubagentAsActiveConversation(context, activeSubagent)
             }
         )
     }
@@ -2089,15 +2109,16 @@ fun ChatScreen(
             initialPage = settingsInitialPage,
             onDismissRequest = {
                 showSettingsBottomSheet = false
-                settingsInitialPage = SettingsPage.MAIN
+                settingsInitialPageOrdinal = SettingsPage.MAIN.ordinal
             }
         )
     }
 
     val activeInstallProgress by viewModel.activeInstallProgress.collectAsStateWithLifecycle()
-    if (activeInstallProgress != null && !showSettingsBottomSheet) {
+    val installProgress = activeInstallProgress
+    if (installProgress != null && !showSettingsBottomSheet) {
         InstallationProgressDialog(
-            progress = activeInstallProgress!!,
+            progress = installProgress,
             onDismissRequest = { viewModel.dismissInstallProgress() }
         )
     }
@@ -2150,6 +2171,7 @@ fun SidePanelIcon(
     }
 }
 
+@Composable
 private fun formatRelativeTime(timestamp: Long): String {
     val now = System.currentTimeMillis()
     val diff = (now - timestamp).coerceAtLeast(0)
@@ -2158,10 +2180,10 @@ private fun formatRelativeTime(timestamp: Long): String {
     val days = diff / (24 * 60 * 60 * 1000)
 
     return when {
-        minutes < 1 -> "just now"
-        minutes < 60 -> "${minutes}m"
-        hours < 24 -> "${hours}h"
-        else -> "${days}d"
+        minutes < 1 -> stringResource(R.string.chat_time_just_now)
+        minutes < 60 -> stringResource(R.string.chat_time_minutes_short, minutes.toInt())
+        hours < 24 -> stringResource(R.string.chat_time_hours_short, hours.toInt())
+        else -> stringResource(R.string.chat_time_days_short, days.toInt())
     }
 }
 
