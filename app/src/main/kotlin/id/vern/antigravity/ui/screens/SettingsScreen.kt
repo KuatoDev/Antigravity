@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.ui.graphics.SolidColor
 import id.vern.antigravity.service.PermissionRule
 import id.vern.antigravity.ui.components.DialogBlurEffect
@@ -3896,6 +3897,56 @@ fun AccountSettingsPage(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (authMode == AuthMode.ANTIGRAVITY) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SemanticColors.StatusWarning.copy(alpha = 0.12f))
+                                .border(
+                                    width = 1.dp,
+                                    color = SemanticColors.StatusWarning.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .padding(12.dp)
+                        ) {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = SemanticColors.StatusWarning,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.auth_mode_oauth_warning_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.auth_mode_oauth_warning_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = {
+                                        viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
+                                        authMode = AuthMode.GEMINI_KEY
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(stringResource(R.string.auth_mode_oauth_warning_switch))
+                                }
+                            }
                         }
                     }
 
