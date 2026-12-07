@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <string name="app_name">Antigravity</string>
-    <string name="app_tagline">Google Antigravity for Android</string>
+    <string name="app_name">Antigraviton</string>
+    <string name="app_tagline">Antigraviton for Android</string>
 
     <string name="splash_subtitle">Autonomous AI Agent for Android</string>
     <string name="splash_setup_running">Configuring Antigravity CLI environment...</string>
-    <string name="splash_setup_complete">Setup completed successfully! Opening Antigravity...</string>
+    <string name="splash_setup_complete">Setup completed successfully! Opening Antigraviton...</string>
     <string name="splash_setup_failed">An error occurred during setup</string>
     <string name="splash_btn_copy_logs">Copy Logs</string>
     <string name="splash_btn_export_logs">Export Logs</string>
@@ -16,12 +16,12 @@
     <string name="splash_logs_export_failed">Failed to export logs: %1$s</string>
     <string name="splash_terminal_title">Live Execution Logs</string>
     <string name="splash_status_requesting_permission">Requesting system permissions...</string>
-    <string name="splash_status_initializing">Initializing Antigravity...</string>
+    <string name="splash_status_initializing">Initializing Antigraviton...</string>
     <string name="splash_error_bootstrap_extract">Failed to extract Linux bootstrap &amp; engine.</string>
-    <string name="splash_error_log_title">Antigravity Error Log</string>
+    <string name="splash_error_log_title">Antigraviton Error Log</string>
     <string name="splash_logs_copied_toast">Error log copied to clipboard!</string>
     <string name="splash_permission_storage_title">Storage Access Required</string>
-    <string name="splash_permission_storage_desc">Antigravity requires All Files Access to install the Linux environment, execute development tools, and manage your project files.</string>
+    <string name="splash_permission_storage_desc">Antigraviton requires All Files Access to install the Linux environment, execute development tools, and manage your project files.</string>
     <string name="splash_permission_grant_btn">Grant Storage Access</string>
 
     <string name="action_settings">Settings</string>
@@ -32,10 +32,10 @@
     <string name="status_setup_needed">Setup Required</string>
     <string name="status_authenticated">Connected &amp; Signed In</string>
 
-    <string name="chat_input_hint">Ask Antigravity or type a prompt...</string>
+    <string name="chat_input_hint">Ask Antigraviton or type a prompt...</string>
     <string name="chat_send">Send</string>
     <string name="chat_attach_file">Attach File</string>
-    <string name="chat_welcome_title">Welcome to Antigravity</string>
+    <string name="chat_welcome_title">Welcome to Antigraviton</string>
     <string name="chat_welcome_desc">AI coding agent powered by Google Antigravity CLI and Gemini models. Ask code questions, generate projects, or run setup in Settings.</string>
     <string name="chat_copy_code">Copy Code</string>
     <string name="chat_copied">Copied to clipboard</string>
@@ -45,7 +45,7 @@
     <string name="chat_attachment_limit_reached">Maximum 5 attachments allowed</string>
     <string name="chat_empty_history">No messages yet</string>
     <string name="chat_clear">Clear Chat</string>
-    <string name="chat_thinking">Antigravity is processing...</string>
+    <string name="chat_thinking">Antigraviton is processing...</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_section_appearance">Appearance &amp; Display</string>
@@ -58,10 +58,10 @@
     <string name="settings_package_label">Package Name</string>
     <string name="settings_version_label">Version</string>
     <string name="settings_env_label">Environment</string>
-    <string name="settings_env_val">Antigravity Native Userspace (Bionic ARM64)</string>
+    <string name="settings_env_val">Antigraviton Native Userspace (Bionic ARM64)</string>
 
     <string name="google_signin_title">Sign In with Google</string>
-    <string name="google_signin_desc">Tap the button below to sign in with your Google account. Your browser will open, and once you approve access, Antigravity will connect automatically.</string>
+    <string name="google_signin_desc">Tap the button below to sign in with your Google account. Your browser will open, and once you approve access, Antigraviton will connect automatically.</string>
     <string name="google_signin_btn">Open Google Sign-In</string>
     <string name="google_signin_code_label">Paste Authorization Code or Token</string>
     <string name="google_signin_code_placeholder">Paste auth code from browser here...</string>
@@ -70,7 +70,7 @@
     <string name="google_signin_success">Google authentication initiated successfully!</string>
     <string name="google_signin_success_title">Sign In Successful</string>
     <string name="google_signin_account_connected">Connected Account:</string>
-    <string name="google_signin_token_saved">Authentication token has been automatically saved. You can now use Antigravity.</string>
+    <string name="google_signin_token_saved">Authentication token has been automatically saved. You can now use Antigraviton.</string>
     <string name="google_signin_waiting">Waiting for authorization in browser...</string>
 
     <string name="btn_ok">OK</string>
@@ -134,7 +134,7 @@
     <string name="account_not_signed_in">Not signed in</string>
     <string name="account_not_authenticated">Not authenticated</string>
     <string name="account_tap_to_sign_in">Not signed in (Tap to sign in)</string>
-    <string name="account_sign_in_title">Sign in to Antigravity</string>
+    <string name="account_sign_in_title">Sign in to Antigraviton</string>
     <string name="account_details_header">Authentication Details</string>
     <string name="account_token_path">Token File: ~/.gemini/antigravity-oauth-token</string>
     <string name="account_status_active">Session Status: OAuth 2.0 Active</string>
@@ -150,7 +150,7 @@
     <string name="account_token_copied">Access token copied to clipboard</string>
     <string name="account_btn_models_usage">Models &amp; Usage</string>
     <string name="auth_mode_title">Authentication Mode</string>
-    <string name="auth_mode_antigravity">Antigravity</string>
+    <string name="auth_mode_antigravity">Antigraviton</string>
     <string name="auth_mode_antigravity_desc">Sign in with your Google account</string>
     <string name="auth_mode_gemini_key">Gemini API Key</string>
     <string name="auth_mode_gemini_key_desc">Use your own Gemini API key instead of signing in</string>
@@ -177,7 +177,7 @@
 
     <string name="settings_about_title">About</string>
     <string name="settings_about_subtitle">App version, repository, contributors, and architecture.</string>
-    <string name="about_app_name">Antigravity for Android</string>
+    <string name="about_app_name">Antigraviton for Android</string>
     <string name="about_version">App Version %s</string>
     <string name="about_repo_header">GitHub Repository</string>
     <string name="about_contributors_header">Contributors &amp; References</string>
@@ -294,7 +294,7 @@
     <string name="chat_btn_send">Send</string>
     <string name="chat_btn_stop">Stop</string>
     <string name="chat_voice_input">Voice input</string>
-    <string name="chat_voice_prompt">Speak prompt for Antigravity...</string>
+    <string name="chat_voice_prompt">Speak prompt for Antigraviton...</string>
     <string name="chat_voice_unavailable">Voice input not available: %s</string>
     <string name="chat_model_select">Select model</string>
     <string name="chat_mention_file">Workspace file</string>
@@ -410,10 +410,10 @@
     <string name="drawer_collapse_section">Collapse Section</string>
     <string name="drawer_expand_section">Expand Section</string>
 
-    <string name="notification_channel_name">Antigravity Background Service</string>
-    <string name="notification_channel_desc">Antigravity background executor and process supervisor</string>
-    <string name="notification_engine_active">Antigravity Active</string>
-    <string name="notification_engine_running">Antigravity Engine Running</string>
+    <string name="notification_channel_name">Antigraviton Background Service</string>
+    <string name="notification_channel_desc">Antigraviton background executor and process supervisor</string>
+    <string name="notification_engine_active">Antigraviton Active</string>
+    <string name="notification_engine_running">Antigraviton Engine Running</string>
     <string name="notification_agent_working">Agent working…</string>
     <string name="notification_agent_command">Running: %1$s</string>
     <string name="notification_agent_responding">Writing response…</string>
@@ -538,7 +538,7 @@
     <string name="editor_mode_preview">Preview</string>
     <string name="editor_mode_raw">Raw</string>
 
-    <string name="about_btn_repo_antigravity">Antigravity</string>
+    <string name="about_btn_repo_antigravity">Antigraviton</string>
     <string name="about_btn_repo_bootstrap">Bootstrap</string>
     <string name="about_btn_repo_catalogue">Skills &amp; Plugins</string>
     <string name="chat_security_preset">Security Preset</string>
@@ -632,7 +632,7 @@
     <string name="theme_color_foreground">Foreground</string>
     <string name="theme_color_accent">Accent (Blue)</string>
 
-    <string name="crash_log_title">Antigravity Crash Log</string>
+    <string name="crash_log_title">Antigraviton Crash Log</string>
 
     <string name="update_available_prefix">Update Available:</string>
     <string name="downloading_update">Downloading Update…</string>
@@ -668,12 +668,12 @@
     <string name="model_toast_requires_ultra">%1$s requires a Google AI Ultra subscription</string>
     <string name="workspace_label">Workspace: %1$s</string>
     <string name="agent_done_notification_channel_name">Agent Responses</string>
-    <string name="agent_done_notification_channel_desc">Alerts when Antigravity finishes thinking in the background</string>
-    <string name="agent_done_notification_title">Antigravity finished</string>
-    <string name="agent_done_notification_title_duration">Antigravity finished · %1$s</string>
-    <string name="agent_error_notification_title">Antigravity · Error</string>
+    <string name="agent_done_notification_channel_desc">Alerts when Antigraviton finishes thinking in the background</string>
+    <string name="agent_done_notification_title">Antigraviton finished</string>
+    <string name="agent_done_notification_title_duration">Antigraviton finished · %1$s</string>
+    <string name="agent_error_notification_title">Antigraviton · Error</string>
     <string name="settings_notify_on_completion_title">Notify when finished</string>
-    <string name="settings_notify_on_completion_desc">Send a notification when Antigravity finishes responding while in the background or screen is off.</string>
+    <string name="settings_notify_on_completion_desc">Send a notification when Antigraviton finishes responding while in the background or screen is off.</string>
     <string name="file_opener_not_found">File not found: %1$s</string>
     <string name="file_opener_cannot_open">Cannot open: %1$s</string>
     <string name="file_opener_cannot_share">Cannot share file: %1$s</string>
@@ -751,7 +751,7 @@
     <string name="settings_your_plan_format">Your Plan: %1$s</string>
     <string name="settings_section_model_credits">Model Credits</string>
     <string name="settings_enable_ai_credit_overages_title">Enable AI Credit Overages</string>
-    <string name="settings_enable_ai_credit_overages_desc">When toggled on, Antigravity will use your AI credits to fulfill model requests once you\'re out of model quota. Antigravity will always use your model quota first before using AI credits.</string>
+    <string name="settings_enable_ai_credit_overages_desc">When toggled on, Antigraviton will use your AI credits to fulfill model requests once you\'re out of model quota. Antigraviton will always use your model quota first before using AI credits.</string>
     <string name="settings_no_quota_info">No quota information available for this account.</string>
     <string name="settings_section_models_providers">Models &amp; Providers</string>
     <string name="settings_provider_models_format">%1$s Models</string>
@@ -799,7 +799,7 @@
     <string name="customization_desc_community_skill_from">Community skill from %1$s</string>
     <string name="customization_desc_plugin_skill_from">Plugin skill from %1$s</string>
     <string name="customization_desc_workspace_skill">Workspace skill</string>
-    <string name="customization_desc_plugin_extension">Plugin extension for Antigravity</string>
+    <string name="customization_desc_plugin_extension">Plugin extension for Antigraviton</string>
     <string name="customization_desc_core_global_rules">Core global behavior and environment execution standards</string>
     <string name="customization_desc_plugin_rules_for">Plugin rules for %1$s</string>
     <string name="chat_step_thought">Thought</string>
@@ -825,8 +825,8 @@
     <string name="quota_group_models_within">Models within this group: %1$s</string>
     <string name="splash_status_checking_bootstrap">Checking Linux userspace bootstrap...</string>
     <string name="splash_error_bootstrap_extract_detail">Failed to extract bootstrap. Please ensure device internal storage is sufficient.</string>
-    <string name="splash_status_starting_core_service">Starting Antigravity Core Service...</string>
-    <string name="splash_status_ready">Antigravity ready</string>
+    <string name="splash_status_starting_core_service">Starting Antigraviton Core Service...</string>
+    <string name="splash_status_ready">Antigraviton ready</string>
     <string name="quota_network_error">Network error fetching quota.</string>
     <string name="vm_logs_exported">Logs exported: %1$s</string>
     <string name="chat_generation_stopped_by_user">[Generation stopped by user]</string>

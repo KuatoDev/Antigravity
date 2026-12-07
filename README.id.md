@@ -2,7 +2,7 @@
 
   <img src="app/src/main/res/drawable-nodpi/ic_launcher_logo.png" alt="Logo Antigravity" width="88" height="88" style="border-radius: 18px;" />
 
-  # Antigravity for Android
+  # Antigraviton for Android
 
   <p align="center">
     <a href="README.md"><img src="https://img.shields.io/badge/English-007ACC?style=for-the-badge" alt="English" /></a>
@@ -22,7 +22,7 @@
 
 </div>
 
-Antigravity for Android adalah aplikasi untuk menjalankan Google Antigravity AI coding agent langsung di HP Android. Aplikasi ini menyediakan userspace Linux ARM64 lokal dengan UI Jetpack Compose, sehingga agent bisa langsung akses workspace project, edit code, dan eksekusi command terminal (`git`, `bash`, `python`, `pkg`) langsung dari HP tanpa butuh PC.
+Antigraviton for Android adalah aplikasi untuk menjalankan Google Antigravity AI coding agent langsung di HP Android. Aplikasi ini menyediakan userspace Linux ARM64 lokal dengan UI Jetpack Compose, sehingga agent bisa langsung akses workspace project, edit code, dan eksekusi command terminal (`git`, `bash`, `python`, `pkg`) langsung dari HP tanpa butuh PC.
 
 ## Fitur
 
@@ -50,7 +50,7 @@ Antigravity for Android adalah aplikasi untuk menjalankan Google Antigravity AI 
 
 ## Donasi
 
-Jika Antigravity for Android bermanfaat untuk Anda dan ingin mendukung pengembangannya, Anda dapat berdonasi melalui:
+Jika Antigraviton for Android bermanfaat untuk Anda dan ingin mendukung pengembangannya, Anda dapat berdonasi melalui:
 
 <div align="center">
 

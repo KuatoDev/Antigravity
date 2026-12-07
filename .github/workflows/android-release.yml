@@ -49,6 +49,6 @@ jobs:
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Antigravity-Release-APK
+          name: Antigraviton-Release-APK
           path: app/build/outputs/apk/release/*.apk
           retention-days: 14
