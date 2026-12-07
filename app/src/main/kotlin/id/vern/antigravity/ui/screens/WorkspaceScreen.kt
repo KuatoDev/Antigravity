@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.vern.antigravity.R
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.ui.components.AgentDetailsPanelContent
 import id.vern.antigravity.ui.components.CodeEditor
 import id.vern.antigravity.ui.components.DiffViewer
@@ -744,7 +745,7 @@ fun WorkspaceScreen(
         ModelSelectorDialog(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
-            userQuotaSummary = userQuotaSummary,
+            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context)) null else userQuotaSummary,
             codeAssistTier = codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,

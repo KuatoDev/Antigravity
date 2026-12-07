@@ -137,6 +137,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.vern.antigravity.R
+import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.ui.components.ChatBubble
 import id.vern.antigravity.ui.components.ChatInputBar
 import id.vern.antigravity.ui.components.GoogleSignInDialog
@@ -1875,7 +1876,7 @@ fun ChatScreen(
         ModelSelectorDialog(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
-            userQuotaSummary = userQuotaSummary,
+            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context)) null else userQuotaSummary,
             codeAssistTier = codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,
