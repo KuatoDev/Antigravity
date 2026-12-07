@@ -513,12 +513,23 @@ class AntigravityViewModel : ViewModel() {
                 if (!force && System.currentTimeMillis() - lastGeminiFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
                 val geminiResult = GeminiApiModelsService.fetchModels(context)
                 if (geminiResult.models.isNotEmpty()) {
-                    mutableCliModels.value = geminiResult.models
+                    // Key mode only: attach the ACP effort variants for
+                    // these base models, so the picker offers the
+                    // reasoning the CLI catalog actually contains and
+                    // the send path can use the exact variant ID. The
+                    // cached/persisted catalog stays the base list; the
+                    // variants are re-derived from the live CLI catalog
+                    // on every refresh. The probe keeps the base list:
+                    // variant IDs are not valid Gemini API IDs.
+                    val cliCatalog = AgyModelsService.fetchCliModels(context)
+                    val catalogWithVariants = geminiResult.models +
+                        AgyModelsService.deriveKeyModeVariants(geminiResult.models, cliCatalog.models)
+                    mutableCliModels.value = catalogWithVariants
                     prefs.edit()
                         .putString(KEY_GEMINI_MODELS_JSON, AgyModelsService.encodeCliModels(geminiResult.models))
                         .putLong(KEY_GEMINI_MODELS_FETCHED_AT, System.currentTimeMillis())
                         .apply()
-                    reconcileSelectionWithCatalog(prefs, geminiResult.models)
+                    reconcileSelectionWithCatalog(prefs, catalogWithVariants)
                     CliSettingsService.writeCustomModels(context, geminiResult.models)
                     mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
                     startModelProbe(context, geminiResult.models, force = forceProbe)
@@ -568,7 +579,10 @@ class AntigravityViewModel : ViewModel() {
             GeminiModelProbeService.probeUncachedModels(
                 context,
                 models,
-                prioritizeId = selectedModelCliId.value,
+                // Probe entries are keyed by base IDs: the selection
+                // may hold an effort variant ID, so the hourly
+                // re-probe of the selected model prioritizes its base.
+                prioritizeId = selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) },
                 forceReprobeUnknown = force,
                 onProgress = { checked, total, currentModelId, backoff ->
                     mutableModelProbeSweepState.value = ModelProbeSweepState(
@@ -586,7 +600,9 @@ class AntigravityViewModel : ViewModel() {
                 // re-probe that hits its quota must clear the selection
                 // too — otherwise a hidden model stays selected.
                 val quotaHit = entries[probedId]?.httpCode == 429
-                if (probedId == selectedModelCliId.value &&
+                // probedId is a base ID; the selection may hold an
+                // effort variant ID, so compare by its base.
+                if (probedId == selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) } &&
                     (verdict == ModelChatVerdict.NOT_CHAT || quotaHit)
                 ) {
                     viewModelScope.launch {
@@ -626,7 +642,10 @@ class AntigravityViewModel : ViewModel() {
     fun startModelProbeSweep(context: Context, force: Boolean = false) {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
         if (!force && modelProbeJob?.isActive == true) return
-        val models = mutableCliModels.value
+        // Probe base API IDs only: the catalog also carries the ACP
+        // effort variants, and variant IDs are not valid Gemini API
+        // IDs, so probing one would record a false NOT_CHAT.
+        val models = mutableCliModels.value.filter { it.effort.isEmpty() }
         if (models.isEmpty()) return
         startModelProbe(context, models, force = force)
     }
@@ -2008,7 +2027,12 @@ class AntigravityViewModel : ViewModel() {
         }
 
         if (!isShellCommand && AuthModeStore.isGeminiKeyMode(context)) {
-            val selectedId = selectedModelCliId.value
+            // Probe entries are keyed by the base Gemini API ID: the
+            // probe calls generateContent with the base ID, and quota
+            // is per base model. The selection may hold an effort
+            // variant ID (the exact ACP ID), so every probe lookup
+            // below maps it back to its base first.
+            val selectedId = selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) }
             if (selectedId != null) {
                 val cachedEntry = GeminiModelProbeService.getEntry(context, selectedId)
                 if (cachedEntry?.verdict == ModelChatVerdict.NOT_CHAT) {
@@ -2134,6 +2158,17 @@ class AntigravityViewModel : ViewModel() {
         return output.contains("Error 429", ignoreCase = true) ||
             output.contains("RESOURCE_EXHAUSTED") ||
             Regex("\"error_code\"\\s*:\\s*429").containsMatchIn(output)
+    }
+
+    // The CLI prints a model-unavailable failure into the turn output
+    // as "Error 503 ..." / "Service Unavailable" plus the AGY_ERROR
+    // JSON with error_code 503. A bare "503" is not enough: token
+    // counts or file contents can contain the digits.
+    private fun isLiveModelUnavailable(output: String): Boolean {
+        if (output.isBlank()) return false
+        return output.contains("Error 503", ignoreCase = true) ||
+            output.contains("Service Unavailable", ignoreCase = true) ||
+            Regex("\"error_code\"\\s*:\\s*503").containsMatchIn(output)
     }
 
     private val executionWakeLock = WakeLockHolder()
@@ -2490,11 +2525,33 @@ class AntigravityViewModel : ViewModel() {
                     if (rawCliId.isNotBlank() && cliId.isBlank()) {
                         addLog("Model", "Dropped invalid stored model id: $rawCliId; sending with CLI default")
                     }
+                    // Key mode only: resolve the selection to the exact
+                    // ACP catalog ID before sending. The picker stores
+                    // the effort variant when the user picks one; a
+                    // stored bare base ID (from before the mapping, or
+                    // a family with no picker choice yet) resolves to
+                    // the variant for the chosen effort, or the catalog
+                    // default. This one resolved ID is used for both
+                    // the ACP session and the print fallback, so the
+                    // two paths never disagree. The probe keeps the
+                    // base ID (cliId above): variant IDs are not valid
+                    // Gemini API IDs.
+                    val sendCliId = if (AuthModeStore.isGeminiKeyMode(context) && cliId.isNotBlank()) {
+                        val resolved = AgyModelsService.resolveKeyModeModelId(
+                            cliId,
+                            thinkingBudget.value,
+                            mutableCliModels.value
+                        )
+                        if (!resolved.equals(cliId, ignoreCase = true)) {
+                            addLog("Model", "Resolved key-mode model $cliId to ACP variant $resolved (effort ${thinkingBudget.value.ifBlank { "default" }})")
+                        }
+                        resolved
+                    } else cliId
                     val priorCliSession = convIdToCliSessionId[convId]
 
-                    addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${cliId.ifEmpty { "default" }}'")
+                    addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${sendCliId.ifEmpty { "default" }}'")
                     TerminalSessionManager.ensureAgyLiveSession(autoSwitch = false)
-                    TerminalSessionManager.appendAgyLine("[AGY] Turn started (model: ${cliId.ifEmpty { "default" }})", isCommand = true)
+                    TerminalSessionManager.appendAgyLine("[AGY] Turn started (model: ${sendCliId.ifEmpty { "default" }})", isCommand = true)
                     if (validWsDir != null) {
                         addLog("Agent", "Workspace: ${validWsDir.absolutePath}")
                         TerminalSessionManager.appendAgyLine("Working Directory: ${validWsDir.absolutePath}")
@@ -2546,9 +2603,9 @@ class AntigravityViewModel : ViewModel() {
                         }
                         args.add("--output-format")
                         args.add("stream-json")
-                        if (cliId.isNotBlank()) {
+                        if (sendCliId.isNotBlank()) {
                             args.add("--model")
-                            args.add(cliId)
+                            args.add(sendCliId)
                         }
                         if (validWsDir != null) {
                             args.add("--add-dir")
@@ -3054,7 +3111,7 @@ class AntigravityViewModel : ViewModel() {
                             EngineExecutor.executeAgyAcpTurn(
                                 context = context,
                                 prompt = currentPrompt,
-                                cliModelId = cliId.ifBlank { null },
+                                cliModelId = sendCliId.ifBlank { null },
                                 thinkingEffort = thinkingBudget.value,
                                 sessionToResume = sessionToResume,
                                 workingDir = validWsDir,
@@ -3172,17 +3229,31 @@ class AntigravityViewModel : ViewModel() {
                     // and the next send is blocked until the retry time
                     // passes. Key mode only; the selection stays, the
                     // limit is temporary.
+                    // Probe entries are keyed by base IDs: record a live
+                    // failure under the base of the sent ID, which may
+                    // hold an effort variant suffix.
+                    val liveModelBaseId = AgyModelsService.baseIdOf(cliId)
                     val liveQuotaEntry = if (exitCode != 0 && !authRequired && cliId.isNotBlank() &&
                         AuthModeStore.isGeminiKeyMode(context) && isLiveQuotaFailure(outputSb.toString())
                     ) {
-                        val entry = GeminiModelProbeService.recordLiveQuotaFailure(context, cliId, outputSb.toString())
-                        addLog("Model", "Live 429 recorded for $cliId: ${entry.verdict} (retry ${entry.retrySeconds}s)")
+                        val entry = GeminiModelProbeService.recordLiveQuotaFailure(context, liveModelBaseId, outputSb.toString())
+                        addLog("Model", "Live 429 recorded for $liveModelBaseId: ${entry.verdict} (retry ${entry.retrySeconds}s)")
                         entry
                     } else null
+                    // A fallback turn whose model endpoint is
+                    // unavailable (HTTP 503) must not dump the raw CLI
+                    // error into the chat: show the clean message
+                    // instead. Key mode only, mirroring the live-429
+                    // handling above.
+                    val liveUnavailable = exitCode != 0 && !authRequired && cliId.isNotBlank() &&
+                        AuthModeStore.isGeminiKeyMode(context) && liveQuotaEntry == null &&
+                        isLiveModelUnavailable(outputSb.toString())
                     val finalContent = if (exitCode != 0 && authRequired) {
                         context.getString(R.string.chat_auth_required_error)
                     } else if (liveQuotaEntry != null) {
-                        buildQuotaBlockedMessage(context, cliId, liveQuotaEntry)
+                        buildQuotaBlockedMessage(context, liveModelBaseId, liveQuotaEntry)
+                    } else if (liveUnavailable) {
+                        context.getString(R.string.chat_model_unavailable_error, selectedModel.value.ifBlank { liveModelBaseId })
                     } else if (outputSb.isNotEmpty()) {
                         outputSb.toString().trim()
                     } else if (!transcriptResponse.isNullOrBlank()) {

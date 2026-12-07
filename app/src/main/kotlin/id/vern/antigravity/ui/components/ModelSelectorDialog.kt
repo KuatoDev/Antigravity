@@ -236,7 +236,10 @@ fun ModelSelectorDialog(
                 // NOT_CHAT stays hidden. A 429 model stays visible but
                 // disabled (see the card below) so its recovery time
                 // remains visible instead of vanishing with the info.
-                probeEntries[model.cliId]?.verdict != ModelChatVerdict.NOT_CHAT
+                // Look the verdict up by the base API ID, so a
+                // rejected base hides its effort variants as well;
+                // probe entries are keyed by base IDs.
+                probeEntries[AgyModelsService.baseIdOf(model.cliId)]?.verdict != ModelChatVerdict.NOT_CHAT
             }
             .toDisplayAiModels()
             .filter { display ->
@@ -249,7 +252,11 @@ fun ModelSelectorDialog(
                 // present the family as available.
                 // OAuth lists everything as before.
                 if (!isKeyMode) return@filter true
-                val lookupId = display.cliIdFor(selectedThinking) ?: display.cliId
+                // Probe entries are keyed by the base API ID: look
+                // the family up by its bare ID, not by the variant
+                // for the selected effort. Quota is per base model,
+                // so one probe verdict governs every effort variant.
+                val lookupId = display.cliId ?: display.cliIdFor(selectedThinking)
                 val entry = lookupId?.let { probeEntries[it] }
                 entry != null && !entry.isCheckFailed()
             }
@@ -382,10 +389,11 @@ fun ModelSelectorDialog(
                         // Key mode only: the probe entries are the source
                         // of truth. A 429 model stays visible but disabled,
                         // with its limit and recovery time. The lookup uses
-                        // the variant for the current effort — the same ID
-                        // the send guard checks.
+                        // the family's bare base ID — the same ID the send
+                        // guard checks — so a 429 on the base disables
+                        // every effort variant of the family.
                         val probeEntry = if (isKeyMode) {
-                            val lookupId = model.cliIdFor(selectedThinking) ?: model.cliId
+                            val lookupId = model.cliId ?: model.cliIdFor(selectedThinking)
                             lookupId?.let { probeEntries[it] }
                         } else null
                         val isProbeLimited = probeEntry?.httpCode == 429

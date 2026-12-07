@@ -286,6 +286,7 @@
     <string name="chat_auth_required_error">Error: Autentikasi Google diperlukan. Silakan login akun Google melalui dialog yang muncul untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_api_key_required_error">Error: Gemini API key diperlukan. Tambahkan key kamu di Pengaturan → Akun untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_model_not_for_chat_error">Model ini tidak bisa dipakai untuk chat dengan akun ini. Pilih model lain.</string>
+    <string name="chat_model_unavailable_error">Model %1$s tidak tersedia saat ini. Pilih model lain atau coba lagi nanti.</string>
     <string name="chat_model_quota_blocked">%1$s kena limit %2$s sebesar %3$d. Bisa dipakai lagi dalam %4$s.</string>
     <string name="chat_model_quota_blocked_no_time">%1$s kena limit %2$s sebesar %3$d. Coba lagi nanti.</string>
     <string name="chat_model_quota_blocked_no_limit">%1$s kena limit %2$s. Bisa dipakai lagi dalam %3$s.</string>

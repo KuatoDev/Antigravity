@@ -2039,6 +2039,11 @@ fun ModelsAndUsageSettingsPage(
                 if (cliModels.isNotEmpty()) {
                     cliModels
                         .filter { AgyModelsService.isRealAiModel(it.cliId, it.displayName) }
+                        // Key mode only: the catalog also carries the ACP
+                        // effort variants; Usage lists one row per base
+                        // model, so variants stay out of this list.
+                        // OAuth lists everything as before.
+                        .filter { !isKeyMode || it.effort.isEmpty() }
                         .filter { model ->
                             // NOT_CHAT stays hidden. A 429 model stays
                             // visible but limited (see the row below) so its

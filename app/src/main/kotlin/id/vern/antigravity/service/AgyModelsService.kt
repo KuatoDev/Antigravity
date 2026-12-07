@@ -112,6 +112,94 @@ object AgyModelsService {
         return null
     }
 
+    // The base Gemini API ID of a catalog ID: an effort-suffixed variant
+    // (gemini-3.8-flash-high) maps back to its base (gemini-3.8-flash).
+    // A bare ID maps to itself. Probe entries are keyed by base IDs —
+    // the probe calls generateContent with the base ID, and quota is
+    // per base model — so every probe lookup maps a possibly-variant
+    // selection back through here first.
+    fun baseIdOf(id: String): String {
+        val clean = cleanModelId(id.trim())
+        val lower = clean.lowercase()
+        for (suffix in EFFORT_SUFFIXES) {
+            if (lower.endsWith(suffix)) {
+                return clean.substring(0, clean.length - suffix.length)
+            }
+        }
+        return clean
+    }
+
+    // Key mode only: the effort-variant entries to attach to a base
+    // Gemini API catalog. The CLI catalog (agy models) holds the
+    // effort-suffixed variants the ACP session actually contains
+    // (gemini-3.8-flash-high/medium/low); the Gemini API catalog holds
+    // only bare base IDs. A variant is attached only when its base is
+    // one of the API models the key can use, so the picker offers
+    // exactly the reasoning the ACP catalog contains for that model.
+    // The variant takes the base's display name so the picker groups
+    // it into the base's family. No hardcoded models: variants come
+    // from the live CLI catalog.
+    fun deriveKeyModeVariants(
+        baseModels: List<CliModel>,
+        cliModels: List<CliModel>
+    ): List<CliModel> {
+        if (baseModels.isEmpty() || cliModels.isEmpty()) return emptyList()
+        val baseById = baseModels.associateBy { it.cliId.lowercase() }
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<CliModel>()
+        for (cli in cliModels) {
+            val effort = cli.effort.ifBlank { effortSuffixOf(cli.cliId) } ?: continue
+            val base = baseById[baseIdOf(cli.cliId).lowercase()] ?: continue
+            if (!seen.add(cli.cliId.lowercase())) continue
+            out.add(
+                CliModel(
+                    cliId = cli.cliId,
+                    displayName = base.displayName,
+                    label = base.displayName,
+                    provider = base.provider,
+                    effort = effort
+                )
+            )
+        }
+        return out
+    }
+
+    // Key mode only: the single resolution from a selection to the
+    // exact ACP catalog ID that must be sent. A stored variant ID is
+    // sent as-is. A bare base ID resolves to the variant for the
+    // chosen effort; when the chosen effort is not offered, the
+    // catalog default (High, the same preference defaultCatalogEntry
+    // uses) applies, then the first variant in effort order. When the
+    // family has no variant at all the bare ID is returned unchanged:
+    // that is the only case where the send may fall back to print
+    // with the bare ID.
+    fun resolveKeyModeModelId(
+        selectedId: String,
+        effort: String,
+        catalog: List<CliModel>
+    ): String {
+        val raw = cleanModelId(selectedId.trim())
+        if (raw.isEmpty()) return raw
+        if (catalog.any { it.cliId.equals(raw, ignoreCase = true) && it.effort.isNotEmpty() }) {
+            return raw
+        }
+        val base = baseIdOf(raw)
+        val variants = catalog.filter {
+            it.effort.isNotEmpty() && baseIdOf(it.cliId).equals(base, ignoreCase = true)
+        }
+        if (variants.isEmpty()) return raw
+        val chosen = variants.firstOrNull { it.effort.equals(effort, ignoreCase = true) }
+            ?: variants.firstOrNull { it.effort.equals("High", ignoreCase = true) }
+            ?: variants.sortedWith(
+                compareBy<CliModel> { model ->
+                    EFFORT_LEVELS.indexOfFirst { it.equals(model.effort, ignoreCase = true) }
+                        .let { index -> if (index >= 0) index else Int.MAX_VALUE }
+                }.thenBy { it.effort.lowercase() }
+            ).firstOrNull()
+            ?: variants.first()
+        return chosen.cliId
+    }
+
     private fun splitDisplayName(raw: String): Pair<String, String?> {
         val trimmed = raw.trim()
         val match = Regex("\\((Low|Medium|High|XHigh|Max|Thinking)\\)\\s*$").find(trimmed)
