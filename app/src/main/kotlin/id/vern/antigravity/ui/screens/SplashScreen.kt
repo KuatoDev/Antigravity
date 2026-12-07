@@ -250,7 +250,7 @@ fun SplashScreen(
                     .fillMaxWidth()
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_logo),
+                    painter = painterResource(id = R.drawable.splash_logo),
                     contentDescription = stringResource(id = R.string.app_name),
                     modifier = Modifier.size(96.dp)
                 )

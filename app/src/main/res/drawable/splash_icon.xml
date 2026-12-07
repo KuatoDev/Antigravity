@@ -8,8 +8,8 @@
         <color android:color="@android:color/transparent" />
     </item>
     <item
-        android:width="64dp"
-        android:height="64dp"
+        android:width="96dp"
+        android:height="96dp"
         android:gravity="center">
         <bitmap
             android:src="@drawable/splash_logo"
