@@ -119,6 +119,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -3581,6 +3582,10 @@ fun AccountSettingsPage(
     var authMode by remember { mutableStateOf(AuthModeStore.getMode(context)) }
     var savedGeminiKey by remember { mutableStateOf(AuthModeStore.getGeminiApiKey(context)) }
     var geminiKeyInput by remember { mutableStateOf("") }
+    var oauthRiskAcknowledged by remember(authMode) { mutableStateOf(AuthModeStore.isOAuthRiskAcknowledged(context)) }
+    var showOAuthRiskDialog by remember { mutableStateOf(false) }
+    var pendingOAuthSwitch by remember { mutableStateOf(false) }
+    var oauthRiskCountdown by remember { mutableIntStateOf(10) }
 
     Column(
         modifier = Modifier
@@ -3842,16 +3847,22 @@ fun AccountSettingsPage(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
-                                viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
-                                authMode = AuthMode.ANTIGRAVITY
+                                if (authMode != AuthMode.ANTIGRAVITY) {
+                                    pendingOAuthSwitch = true
+                                    oauthRiskCountdown = 10
+                                    showOAuthRiskDialog = true
+                                }
                             }
                             .padding(vertical = 4.dp)
                     ) {
                         RadioButton(
                             selected = authMode == AuthMode.ANTIGRAVITY,
                             onClick = {
-                                viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
-                                authMode = AuthMode.ANTIGRAVITY
+                                if (authMode != AuthMode.ANTIGRAVITY) {
+                                    pendingOAuthSwitch = true
+                                    oauthRiskCountdown = 10
+                                    showOAuthRiskDialog = true
+                                }
                             }
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -3900,7 +3911,7 @@ fun AccountSettingsPage(
                         }
                     }
 
-                    if (authMode == AuthMode.ANTIGRAVITY) {
+                    if (authMode == AuthMode.ANTIGRAVITY && !oauthRiskAcknowledged) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Box(
                             modifier = Modifier
@@ -3936,18 +3947,84 @@ fun AccountSettingsPage(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Button(
-                                    onClick = {
-                                        viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
-                                        authMode = AuthMode.GEMINI_KEY
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
-                                    shape = RoundedCornerShape(8.dp)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(stringResource(R.string.auth_mode_oauth_warning_switch))
+                                    Button(
+                                        onClick = {
+                                            viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
+                                            authMode = AuthMode.GEMINI_KEY
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(stringResource(R.string.auth_mode_oauth_warning_switch))
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            pendingOAuthSwitch = false
+                                            oauthRiskCountdown = 10
+                                            showOAuthRiskDialog = true
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(stringResource(R.string.auth_mode_oauth_keep))
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    if (showOAuthRiskDialog) {
+                        LaunchedEffect(showOAuthRiskDialog) {
+                            oauthRiskCountdown = 10
+                            while (oauthRiskCountdown > 0) {
+                                delay(1000)
+                                oauthRiskCountdown--
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showOAuthRiskDialog = false },
+                            shape = RoundedCornerShape(16.dp),
+                            title = {
+                                Text(stringResource(R.string.auth_mode_oauth_risk_title), fontWeight = FontWeight.Bold)
+                            },
+                            text = {
+                                Text(stringResource(R.string.auth_mode_oauth_risk_body))
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        if (pendingOAuthSwitch) {
+                                            viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
+                                            authMode = AuthMode.ANTIGRAVITY
+                                        }
+                                        AuthModeStore.setOAuthRiskAcknowledged(context, true)
+                                        oauthRiskAcknowledged = true
+                                        showOAuthRiskDialog = false
+                                    },
+                                    enabled = oauthRiskCountdown <= 0,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue)
+                                ) {
+                                    Text(
+                                        if (oauthRiskCountdown > 0) {
+                                            stringResource(R.string.auth_mode_oauth_risk_continue_wait, oauthRiskCountdown)
+                                        } else {
+                                            stringResource(R.string.auth_mode_oauth_risk_continue)
+                                        }
+                                    )
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showOAuthRiskDialog = false }) {
+                                    Text(stringResource(R.string.btn_cancel))
+                                }
+                            }
+                        )
                     }
 
                     if (authMode == AuthMode.GEMINI_KEY) {

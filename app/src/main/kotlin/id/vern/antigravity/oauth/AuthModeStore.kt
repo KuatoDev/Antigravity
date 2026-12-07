@@ -10,6 +10,7 @@ object AuthModeStore {
     private const val KEY_MODE = "auth_mode"
     private const val GEMINI_KEY_PREFS_NAME = "gemini_api_key_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+    private const val KEY_OAUTH_RISK_ACK = "oauth_risk_acknowledged"
 
     fun getMode(context: Context): AuthMode {
         val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -19,7 +20,21 @@ object AuthModeStore {
 
     fun setMode(context: Context, mode: AuthMode) {
         val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_MODE, mode.name).apply()
+        val editor = prefs.edit().putString(KEY_MODE, mode.name)
+        if (mode == AuthMode.GEMINI_KEY) {
+            editor.remove(KEY_OAUTH_RISK_ACK)
+        }
+        editor.apply()
+    }
+
+    fun isOAuthRiskAcknowledged(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_OAUTH_RISK_ACK, false)
+    }
+
+    fun setOAuthRiskAcknowledged(context: Context, acknowledged: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_OAUTH_RISK_ACK, acknowledged).apply()
     }
 
     fun isGeminiKeyMode(context: Context): Boolean {

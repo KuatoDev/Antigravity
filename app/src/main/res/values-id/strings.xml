@@ -150,7 +150,7 @@
     <string name="account_token_copied">Token akses berhasil disalin ke papan klip</string>
     <string name="account_btn_models_usage">Model &amp; Penggunaan</string>
     <string name="auth_mode_title">Mode Otentikasi</string>
-    <string name="auth_mode_antigravity">Antigraviton</string>
+    <string name="auth_mode_antigravity">Google OAuth</string>
     <string name="auth_mode_antigravity_desc">Masuk dengan akun Google kamu (tidak disarankan)</string>
     <string name="auth_mode_gemini_key">Gemini API Key</string>
     <string name="auth_mode_gemini_key_desc">Disarankan: pakai Gemini API key sendiri sebagai pengganti login</string>
@@ -166,6 +166,11 @@
     <string name="auth_mode_oauth_warning_title">Risiko akun ditangguhkan</string>
     <string name="auth_mode_oauth_warning_body">Ketentuan Antigravity melarang akses layanan lewat aplikasi pihak ketiga dengan login Google. Akun Antigravity dan Gemini CLI kamu bisa ditangguhkan atau dihentikan. Gemini API key adalah cara yang didukung untuk memakai aplikasi ini.</string>
     <string name="auth_mode_oauth_warning_switch">Pindah ke Gemini API Key</string>
+    <string name="auth_mode_oauth_keep">Tetap pakai OAuth</string>
+    <string name="auth_mode_oauth_risk_title">Akun Google kamu bisa diblokir</string>
+    <string name="auth_mode_oauth_risk_body">Google melarang akses Antigravity lewat aplikasi pihak ketiga dengan login Google. Kalau kamu lanjut, akun Antigravity dan Gemini CLI kamu bisa ditangguhkan atau dihentikan permanen, dan aplikasi ini tidak bisa melindungi akunmu dari hal itu.</string>
+    <string name="auth_mode_oauth_risk_continue">Lanjut, saya terima risikonya</string>
+    <string name="auth_mode_oauth_risk_continue_wait">Lanjut dalam %1$d dtk</string>
 
     <string name="chat_new_conversation">Percakapan Baru</string>
 

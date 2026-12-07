@@ -150,7 +150,7 @@
     <string name="account_token_copied">Access token copied to clipboard</string>
     <string name="account_btn_models_usage">Models &amp; Usage</string>
     <string name="auth_mode_title">Authentication Mode</string>
-    <string name="auth_mode_antigravity">Antigraviton</string>
+    <string name="auth_mode_antigravity">Google OAuth</string>
     <string name="auth_mode_antigravity_desc">Sign in with your Google account (not recommended)</string>
     <string name="auth_mode_gemini_key">Gemini API Key</string>
     <string name="auth_mode_gemini_key_desc">Recommended: use your own Gemini API key instead of signing in</string>
@@ -166,6 +166,11 @@
     <string name="auth_mode_oauth_warning_title">Account suspension risk</string>
     <string name="auth_mode_oauth_warning_body">The Antigravity terms forbid accessing the service through third-party apps with Google sign-in. Your Antigravity and Gemini CLI accounts may be suspended or terminated. A Gemini API key is the supported way to use this app.</string>
     <string name="auth_mode_oauth_warning_switch">Switch to Gemini API Key</string>
+    <string name="auth_mode_oauth_keep">Keep using OAuth</string>
+    <string name="auth_mode_oauth_risk_title">Your Google account may be banned</string>
+    <string name="auth_mode_oauth_risk_body">Google forbids accessing Antigravity through third-party apps with Google sign-in. If you continue, your Antigravity and Gemini CLI accounts may be suspended or permanently terminated, and this app cannot protect your account from that.</string>
+    <string name="auth_mode_oauth_risk_continue">Continue, I accept the risk</string>
+    <string name="auth_mode_oauth_risk_continue_wait">Continue in %1$d s</string>
 
     <string name="chat_new_conversation">New Conversation</string>
 
