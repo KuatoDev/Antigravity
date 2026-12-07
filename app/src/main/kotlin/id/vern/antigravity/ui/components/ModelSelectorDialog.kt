@@ -326,11 +326,19 @@ fun ModelSelectorDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = stringResource(
-                                R.string.model_probe_checking_progress,
-                                sweepState.checked,
-                                sweepState.total
-                            ),
+                            text = if (sweepState.backoff) {
+                                stringResource(
+                                    R.string.model_probe_paused,
+                                    sweepState.checked,
+                                    sweepState.total
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.model_probe_checking_progress,
+                                    sweepState.checked,
+                                    sweepState.total
+                                )
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -2109,7 +2109,13 @@ fun ModelsAndUsageSettingsPage(
                     // finishes.
                     if (isKeyMode && modelProbeSweepState.sweeping) {
                         Text(
-                            text = if (currentSweepModel != null) {
+                            text = if (modelProbeSweepState.backoff) {
+                                stringResource(
+                                    R.string.model_probe_paused,
+                                    modelProbeSweepState.checked,
+                                    modelProbeSweepState.total
+                                )
+                            } else if (currentSweepModel != null) {
                                 stringResource(
                                     R.string.model_probe_checking_model,
                                     currentSweepModel.displayName,
@@ -2161,92 +2167,113 @@ fun ModelsAndUsageSettingsPage(
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
                                 modelsList.forEach { m ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = m.displayName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                        )
-                                        // Key mode: status comes from the probe entries, the
-                                        // same source as the picker. A 429 model shows its
-                                        // limit and recovery time; only CHAT is labeled
-                                        // available; anything unprobed is never labeled
-                                        // available.
-                                        if (isKeyMode) {
-                                            val probeEntry = modelProbeEntries[m.modelId]
-                                            if (currentSweepModel != null &&
-                                                (m.displayName == currentSweepModel.displayName || m.displayName == currentSweepModel.label)
+                                    if (isKeyMode) {
+                                        // Key mode: the name gets its own full-width line
+                                        // and the status its own line below. A long 429
+                                        // limit/recovery text used to squeeze the weighted
+                                        // name to near-zero width, wrapping it one
+                                        // character per line.
+                                        val probeEntry = modelProbeEntries[m.modelId]
+                                        val isSweepingThis = currentSweepModel != null &&
+                                            (m.displayName == currentSweepModel.displayName || m.displayName == currentSweepModel.label)
+                                        val statusText: String
+                                        val statusColor: Color
+                                        if (probeEntry != null && probeEntry.httpCode == 429) {
+                                            val limitText = probeEntry.quotaLimit?.let { limit ->
+                                                "${viewModel.quotaLabel(context, probeEntry)} · ${stringResource(R.string.model_quota_limit_value, limit)}"
+                                            } ?: viewModel.quotaLabel(context, probeEntry)
+                                            val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
+                                                ?.takeIf { it > 0 }
+                                                ?.let { viewModel.formatRetryDuration(context, it) }
+                                                ?.let { stringResource(R.string.model_available_again_in, it) }
+                                            statusText = listOfNotNull(limitText, recoveryText).joinToString(" · ")
+                                            statusColor = MaterialTheme.colorScheme.error
+                                        } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
+                                            statusText = stringResource(R.string.status_model_available)
+                                            statusColor = AntigravityGreen
+                                        } else {
+                                            statusText = stringResource(R.string.model_not_checked)
+                                            statusColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(14.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            } else if (probeEntry != null && probeEntry.httpCode == 429) {
-                                                val limitText = probeEntry.quotaLimit?.let { limit ->
-                                                    "${viewModel.quotaLabel(context, probeEntry)} · ${stringResource(R.string.model_quota_limit_value, limit)}"
-                                                } ?: viewModel.quotaLabel(context, probeEntry)
-                                                val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
-                                                    ?.takeIf { it > 0 }
-                                                    ?.let { viewModel.formatRetryDuration(context, it) }
-                                                    ?.let { stringResource(R.string.model_available_again_in, it) }
                                                 Text(
-                                                    text = listOfNotNull(limitText, recoveryText).joinToString(" · "),
+                                                    text = m.displayName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                )
+                                                if (isSweepingThis) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = statusText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = statusColor,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = m.displayName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                            )
+                                            if (m.availability == ModelAvailability.UNAVAILABLE) {
+                                                Text(
+                                                    text = stringResource(R.string.model_status_unavailable_account),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                )
+                                            } else if (m.percentage != null) {
+                                                Text(
+                                                    text = stringResource(R.string.status_remaining_pct, m.percentage ?: 0),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if ((m.percentage ?: 0) > 20) AntigravityGreen else MaterialTheme.colorScheme.error
+                                                )
+                                            } else if (m.resetTime != null) {
+                                                val countdown = id.vern.antigravity.service.CloudCodeQuotaService.formatResetCountdown(m.resetTime)
+                                                Text(
+                                                    text = "${stringResource(R.string.status_weekly_limit_reached)} · $countdown",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Medium,
                                                     color = MaterialTheme.colorScheme.error
                                                 )
-                                            } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
+                                            } else {
                                                 Text(
                                                     text = stringResource(R.string.status_model_available),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Medium,
                                                     color = AntigravityGreen
                                                 )
-                                            } else {
-                                                Text(
-                                                    text = stringResource(R.string.model_not_checked),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                                )
                                             }
-                                        } else if (m.availability == ModelAvailability.UNAVAILABLE) {
-                                            Text(
-                                                text = stringResource(R.string.model_status_unavailable_account),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                            )
-                                        } else if (m.percentage != null) {
-                                            Text(
-                                                text = stringResource(R.string.status_remaining_pct, m.percentage ?: 0),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if ((m.percentage ?: 0) > 20) AntigravityGreen else MaterialTheme.colorScheme.error
-                                            )
-                                        } else if (m.resetTime != null) {
-                                            val countdown = id.vern.antigravity.service.CloudCodeQuotaService.formatResetCountdown(m.resetTime)
-                                            Text(
-                                                text = "${stringResource(R.string.status_weekly_limit_reached)} · $countdown",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        } else {
-                                            Text(
-                                                text = stringResource(R.string.status_model_available),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = AntigravityGreen
-                                            )
                                         }
                                     }
                                 }

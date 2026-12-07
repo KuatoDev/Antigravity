@@ -302,6 +302,7 @@
     <string name="model_quota_limit_value">limit %1$d</string>
     <string name="model_probe_checking_progress">Memeriksa model… %1$d dari %2$d</string>
     <string name="model_probe_checking_model">Memeriksa: %1$s (%2$d/%3$d)</string>
+    <string name="model_probe_paused">Pemeriksaan dijeda, lanjut sebentar lagi… %1$d dari %2$d</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>

@@ -569,12 +569,13 @@ class AntigravityViewModel : ViewModel() {
                 context,
                 models,
                 prioritizeId = selectedModelCliId.value,
-                onProgress = { checked, total, currentModelId ->
+                onProgress = { checked, total, currentModelId, backoff ->
                     mutableModelProbeSweepState.value = ModelProbeSweepState(
                         sweeping = true,
                         checked = checked,
                         total = total,
-                        currentModelId = currentModelId
+                        currentModelId = currentModelId,
+                        backoff = backoff
                     )
                 }
             ) { probedId, verdict ->
@@ -607,7 +608,8 @@ class AntigravityViewModel : ViewModel() {
             if (modelProbeJob === launchedJob) {
                 mutableModelProbeSweepState.value = mutableModelProbeSweepState.value.copy(
                     sweeping = false,
-                    currentModelId = null
+                    currentModelId = null,
+                    backoff = false
                 )
             }
         }

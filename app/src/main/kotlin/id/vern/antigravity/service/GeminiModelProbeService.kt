@@ -47,7 +47,11 @@ data class ModelProbeSweepState(
     val sweeping: Boolean = false,
     val checked: Int = 0,
     val total: Int = 0,
-    val currentModelId: String? = null
+    val currentModelId: String? = null,
+    // True while the sweep is paused between backoff rounds: the
+    // progress line stays visible with a resuming state instead of
+    // vanishing as if the sweep finished.
+    val backoff: Boolean = false
 )
 
 object GeminiModelProbeService {
@@ -58,6 +62,12 @@ object GeminiModelProbeService {
     private const val GENERATE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val PROBE_DELAY_MS = 1200L
     private const val UNKNOWN_RETRY_AFTER_MS = 60L * 60L * 1000L
+    // Backoff pause after a burst of project-level throttling, before
+    // the sweep resumes the remaining due models on its own. The
+    // server's RetryInfo may stretch a pause up to 5 minutes.
+    private const val PROBE_BACKOFF_PAUSE_MS = 60_000L
+    private const val PROBE_BACKOFF_MAX_MS = 300_000L
+    private const val MAX_BACKOFF_ROUNDS = 5
 
     private fun keyFingerprint(apiKey: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -205,10 +215,14 @@ object GeminiModelProbeService {
         return Regex("limit:\\s*0([,}\\s])", RegexOption.IGNORE_CASE).containsMatchIn(errBody)
     }
 
-    // True when a 429 body names a quota that is not model specific:
-    // the sweep itself is being throttled at the project level, not
-    // one model hitting its own limit. A body with no quota info is
-    // treated as model specific (the sweep continues).
+    // True when a 429 body names a quota that is project-wide, not
+    // model specific: the sweep itself is being throttled at the
+    // project level, not one model hitting its own limit. Only a
+    // quotaId that names the project WITHOUT naming a model counts:
+    // a body with no quota info, or a quotaId with neither marker
+    // (unknown naming scheme, e.g. newer model families), is treated
+    // as model specific, so two per-model 429s can never be misread
+    // as a project throttle that kills the sweep.
     private fun isProjectLevelQuotaFailure(errBody: String): Boolean {
         try {
             val error = JSONObject(errBody).optJSONObject("error")
@@ -219,7 +233,10 @@ object GeminiModelProbeService {
                 val violations = detail.optJSONArray("violations") ?: continue
                 for (j in 0 until violations.length()) {
                     val quotaId = violations.optJSONObject(j)?.optString("quotaId", "") ?: ""
-                    if (quotaId.isNotBlank() && !quotaId.contains("PerModel", ignoreCase = true)) return true
+                    if (quotaId.isNotBlank() &&
+                        quotaId.contains("PerProject", ignoreCase = true) &&
+                        !quotaId.contains("PerModel", ignoreCase = true)
+                    ) return true
                 }
             }
         } catch (e: Exception) {
@@ -379,51 +396,83 @@ object GeminiModelProbeService {
         context: Context,
         models: List<CliModel>,
         prioritizeId: String? = null,
-        onProgress: (checked: Int, total: Int, currentModelId: String?) -> Unit = { _, _, _ -> },
+        onProgress: (checked: Int, total: Int, currentModelId: String?, backoff: Boolean) -> Unit = { _, _, _, _ -> },
         onVerdict: (String, ModelChatVerdict) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val cached = readEntries(context)
-        val pending = models.filter { model ->
-            val entry = cached[model.cliId]
-            entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
-                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now))) ||
-                // Re-check the selected model once an hour: a CHAT verdict
-                // from when its quota still worked must not keep it
-                // selectable forever after the quota is exhausted.
-                (model.cliId == prioritizeId && entry != null &&
-                    now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS)
-        }.sortedByDescending { it.cliId == prioritizeId }
+        // Which models still need a verdict right now: never probed,
+        // a stale UNKNOWN, a 429 whose retry time passed, or the
+        // selected model due its hourly re-check.
+        fun computePending(now: Long): List<CliModel> {
+            val cached = readEntries(context)
+            return models.filter { model ->
+                val entry = cached[model.cliId]
+                entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
+                    (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now))) ||
+                    // Re-check the selected model once an hour: a CHAT verdict
+                    // from when its quota still worked must not keep it
+                    // selectable forever after the quota is exhausted.
+                    (model.cliId == prioritizeId && entry != null &&
+                        now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS)
+            }.sortedByDescending { it.cliId == prioritizeId }
+        }
         // No per-cycle cap: the sweep covers every due model. A
         // per-model 429 is that model's verdict — recorded, then the
-        // sweep moves on. Only a burst of project-level throttling
-        // (repeated 429s whose quota is not model specific) stops
-        // this cycle; the models still due keep no verdict, so the
-        // next trigger resumes them.
-        val total = pending.size
+        // sweep moves on. A burst of project-level throttling only
+        // pauses this sweep: after a backoff pause it resumes the
+        // remaining due models in the same sweep, so no model is left
+        // unprobed with the UI pretending the sweep finished.
+        var total = 0
         var checked = 0
-        var consecutiveProject429 = 0
-        onProgress(0, total, null)
-        for ((index, model) in pending.withIndex()) {
-            if (index > 0) delay(PROBE_DELAY_MS)
-            onProgress(checked, total, model.cliId)
-            val outcome = probeModelWithCode(context, model.cliId)
-            val entries = readEntries(context)
-            entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
-            writeEntries(context, entries)
-            onVerdict(model.cliId, outcome.verdict)
-            Log.d(TAG, "Probe ${model.cliId}: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
-            checked++
-            if (outcome.httpCode == 429 && outcome.projectLevelThrottled) {
-                consecutiveProject429++
-                if (consecutiveProject429 >= 2) {
-                    Log.d(TAG, "Probe backing off: project-level quota throttle; ${total - checked} due models resume on next trigger")
-                    break
+        var backoffRounds = 0
+        var pending = computePending(System.currentTimeMillis())
+        total = pending.size
+        onProgress(0, total, null, false)
+        while (pending.isNotEmpty()) {
+            var backedOff = false
+            var backoffDelayMs = PROBE_BACKOFF_PAUSE_MS
+            var consecutiveProject429 = 0
+            for ((index, model) in pending.withIndex()) {
+                if (index > 0) delay(PROBE_DELAY_MS)
+                onProgress(checked, total, model.cliId, false)
+                val outcome = probeModelWithCode(context, model.cliId)
+                val entries = readEntries(context)
+                entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
+                writeEntries(context, entries)
+                onVerdict(model.cliId, outcome.verdict)
+                Log.d(TAG, "Probe ${model.cliId}: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
+                checked++
+                if (outcome.httpCode == 429 && outcome.projectLevelThrottled) {
+                    consecutiveProject429++
+                    // Honor the server's retry delay when it asks for
+                    // longer than the floor pause, capped at 5 minutes.
+                    outcome.retrySeconds?.let { retry ->
+                        backoffDelayMs = maxOf(
+                            backoffDelayMs,
+                            minOf(retry * 1000L, PROBE_BACKOFF_MAX_MS)
+                        )
+                    }
+                    if (consecutiveProject429 >= 2) {
+                        Log.d(TAG, "Probe backing off ${backoffDelayMs}ms: project-level quota throttle; ${total - checked} due models resume after the pause")
+                        backedOff = true
+                        break
+                    }
+                } else {
+                    consecutiveProject429 = 0
                 }
-            } else {
-                consecutiveProject429 = 0
             }
+            if (!backedOff) break
+            pending = computePending(System.currentTimeMillis())
+            if (pending.isEmpty()) break
+            backoffRounds++
+            if (backoffRounds > MAX_BACKOFF_ROUNDS) {
+                Log.d(TAG, "Probe stopping after $MAX_BACKOFF_ROUNDS backoff rounds; ${pending.size} models stay due for the next trigger")
+                break
+            }
+            total = maxOf(total, checked + pending.size)
+            onProgress(checked, total, null, true)
+            delay(backoffDelayMs)
+            pending = computePending(System.currentTimeMillis())
         }
-        onProgress(checked, total, null)
+        onProgress(checked, total, null, false)
     }
 }
