@@ -35,8 +35,8 @@ Antigraviton for Android adalah aplikasi untuk menjalankan Google Antigravity AI
 
 ## Repo Terkait
 
-- [KuatoDev/antigravity-bootstrap](https://github.com/KuatoDev/antigravity-bootstrap) — Rootfs Linux ARM64 yang diekstrak saat pertama kali aplikasi dibuka.
-- [KuatoDev/antigravity-catalogue](https://github.com/KuatoDev/antigravity-catalogue) — Katalog skills dan plugins. Submit pull request ke sini jika ingin menambahkan skill buatan sendiri :)
+- [KuatoDev/antigraviton-bootstrap](https://github.com/KuatoDev/antigraviton-bootstrap) — Rootfs Linux ARM64 yang diekstrak saat pertama kali aplikasi dibuka.
+- [KuatoDev/antigraviton-catalogue](https://github.com/KuatoDev/antigraviton-catalogue) — Katalog skills dan plugins. Submit pull request ke sini jika ingin menambahkan skill buatan sendiri :)
 
 ## Persyaratan
 

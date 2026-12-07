@@ -404,13 +404,13 @@ object CustomizationCatalogue {
         return try {
             val cacheDir = File(context.filesDir, "cache").apply { mkdirs() }
 
-            val (_, skillsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/skills.json", connectTimeout = 10000, readTimeout = 10000)
+            val (_, skillsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigraviton-catalogue/main/skills.json", connectTimeout = 10000, readTimeout = 10000)
             val parsedSkills = if (!skillsJson.isNullOrBlank()) parseCatalogueJson(skillsJson, false) else emptyList()
             if (parsedSkills.isNotEmpty() && skillsJson != null) {
                 try { File(cacheDir, "skills_catalogue.json").writeText(skillsJson) } catch (e: Exception) {}
             }
 
-            val (_, pluginsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigravity-catalogue/main/plugins.json", connectTimeout = 10000, readTimeout = 10000)
+            val (_, pluginsJson) = NetworkDownloader.httpGetString("https://raw.githubusercontent.com/KuatoDev/antigraviton-catalogue/main/plugins.json", connectTimeout = 10000, readTimeout = 10000)
             val parsedPlugins = if (!pluginsJson.isNullOrBlank()) parseCatalogueJson(pluginsJson, true) else emptyList()
             if (parsedPlugins.isNotEmpty() && pluginsJson != null) {
                 try { File(cacheDir, "plugins_catalogue.json").writeText(pluginsJson) } catch (e: Exception) {}

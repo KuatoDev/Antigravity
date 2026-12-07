@@ -35,8 +35,8 @@ Antigraviton for Android runs Google Antigravity AI coding agents on Android dev
 
 ## Related Repositories
 
-- [KuatoDev/antigravity-bootstrap](https://github.com/KuatoDev/antigravity-bootstrap) — Pre-built Linux ARM64 rootfs extracted on first run.
-- [KuatoDev/antigravity-catalogue](https://github.com/KuatoDev/antigravity-catalogue) — Skills and plugins catalogue. Submit a pull request here to share custom skills :)
+- [KuatoDev/antigraviton-bootstrap](https://github.com/KuatoDev/antigraviton-bootstrap) — Pre-built Linux ARM64 rootfs extracted on first run.
+- [KuatoDev/antigraviton-catalogue](https://github.com/KuatoDev/antigraviton-catalogue) — Skills and plugins catalogue. Submit a pull request here to share custom skills :)
 
 ## Requirements
 

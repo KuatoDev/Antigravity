@@ -5579,7 +5579,7 @@ fun AboutSettingsPage(
                         }
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigravity-bootstrap"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigraviton-bootstrap"))
                                 context.startActivity(intent)
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -5602,7 +5602,7 @@ fun AboutSettingsPage(
                         }
                         OutlinedButton(
                             onClick = {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigravity-catalogue"))
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/KuatoDev/antigraviton-catalogue"))
                                 context.startActivity(intent)
                             },
                             shape = RoundedCornerShape(8.dp),
