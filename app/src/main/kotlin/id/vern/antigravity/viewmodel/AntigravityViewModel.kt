@@ -546,19 +546,16 @@ class AntigravityViewModel : ViewModel() {
             family.isNotEmpty() -> family.firstOrNull { it.effort.equals(thinkingBudget.value, ignoreCase = true) }
                 ?: family.firstOrNull { it.effort.isEmpty() }
                 ?: family.firstOrNull()
-            currentName.isBlank() -> defaultCatalogEntry(catalog)
-            else -> null
+            else -> defaultCatalogEntry(catalog)
         }
         settingsPreferencesDelegate.setSelectedModelCliIdDirect(adopted?.cliId)
         val editor = prefs.edit()
         if (adopted != null) {
             editor.putString(KEY_SELECTED_MODEL_CLI_ID, adopted.cliId)
-            if (currentName.isBlank()) {
-                settingsPreferencesDelegate.setSelectedModelDirect(adopted.displayName)
-                settingsPreferencesDelegate.setThinkingBudgetDirect(adopted.effort)
-                editor.putString(KEY_SELECTED_MODEL, adopted.displayName)
-                editor.putString(KEY_THINKING_BUDGET, adopted.effort)
-            }
+            settingsPreferencesDelegate.setSelectedModelDirect(adopted.displayName)
+            settingsPreferencesDelegate.setThinkingBudgetDirect(adopted.effort)
+            editor.putString(KEY_SELECTED_MODEL, adopted.displayName)
+            editor.putString(KEY_THINKING_BUDGET, adopted.effort)
         } else {
             editor.remove(KEY_SELECTED_MODEL_CLI_ID)
         }

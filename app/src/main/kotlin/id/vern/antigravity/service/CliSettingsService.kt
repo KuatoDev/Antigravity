@@ -71,7 +71,16 @@ object CliSettingsService {
             )
             val selectedCliId = appPrefs.getString(AntigravityViewModel.KEY_SELECTED_MODEL_CLI_ID, null)
                 ?.trim().orEmpty()
-            if (selectedCliId.isEmpty()) return
+            if (selectedCliId.isEmpty()) {
+                val file = settingsFile(context)
+                val root = readSettings(file)
+                if (root.has("model")) {
+                    root.remove("model")
+                    writeSettings(file, root)
+                }
+                syncPrefs(context).edit().remove(KEY_SYNCED_MODEL).apply()
+                return
+            }
             val file = settingsFile(context)
             val root = readSettings(file)
             root.put("model", selectedCliId)
