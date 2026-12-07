@@ -135,6 +135,29 @@ object GeminiModelProbeService {
         entry
     }
 
+    // Records a 429 the executor returned at send time, using the same
+    // verdict mapping as the probe: a 429 whose body states limit 0 is
+    // NOT_CHAT, any other 429 is UNKNOWN with httpCode 429. The picker
+    // and Usage hide the model from this entry, and the send guard
+    // blocks it until the retry time passes.
+    suspend fun recordLiveQuotaFailure(context: Context, modelId: String, errBody: String): ProbeEntry = withContext(Dispatchers.IO) {
+        val quotaDetails = parseQuotaDetails(errBody)
+        val outcome = ProbeOutcome(
+            verdict = if (hasZeroQuotaLimit(errBody)) ModelChatVerdict.NOT_CHAT else ModelChatVerdict.UNKNOWN,
+            httpCode = 429,
+            retrySeconds = parseRetryDelaySeconds(errBody),
+            quotaKind = quotaDetails?.kind,
+            quotaWindow = quotaDetails?.window,
+            quotaLimit = quotaDetails?.limit,
+            quotaMetric = quotaDetails?.metric
+        )
+        val entries = readEntries(context)
+        val entry = entryFromOutcome(outcome, System.currentTimeMillis())
+        entries[modelId] = entry
+        writeEntries(context, entries)
+        entry
+    }
+
     private data class ProbeOutcome(
         val verdict: ModelChatVerdict,
         val httpCode: Int?,

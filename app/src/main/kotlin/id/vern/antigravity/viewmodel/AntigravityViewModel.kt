@@ -2072,6 +2072,17 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    // The CLI prints a live quota failure into the turn output as
+    // "Error 429 ..." plus the AGY_ERROR JSON with error_code 429 /
+    // RESOURCE_EXHAUSTED. A bare "429" is not enough: token counts or
+    // file contents can contain the digits.
+    private fun isLiveQuotaFailure(output: String): Boolean {
+        if (output.isBlank()) return false
+        return output.contains("Error 429", ignoreCase = true) ||
+            output.contains("RESOURCE_EXHAUSTED") ||
+            Regex("\"error_code\"\\s*:\\s*429").containsMatchIn(output)
+    }
+
     private val executionWakeLock = WakeLockHolder()
     private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -3101,8 +3112,24 @@ class AntigravityViewModel : ViewModel() {
                     }
 
                     val transcriptResponse = finalParsed.assistantResponse
+                    // A model with a cached CHAT verdict can still hit its
+                    // live quota mid-turn. The executor then prints the raw
+                    // 429 dump into the output: replace it with the clean
+                    // quota message and record the 429, so the model hides
+                    // and the next send is blocked until the retry time
+                    // passes. Key mode only; the selection stays, the
+                    // limit is temporary.
+                    val liveQuotaEntry = if (exitCode != 0 && !authRequired && cliId.isNotBlank() &&
+                        AuthModeStore.isGeminiKeyMode(context) && isLiveQuotaFailure(outputSb.toString())
+                    ) {
+                        val entry = GeminiModelProbeService.recordLiveQuotaFailure(context, cliId, outputSb.toString())
+                        addLog("Model", "Live 429 recorded for $cliId: ${entry.verdict} (retry ${entry.retrySeconds}s)")
+                        entry
+                    } else null
                     val finalContent = if (exitCode != 0 && authRequired) {
                         context.getString(R.string.chat_auth_required_error)
+                    } else if (liveQuotaEntry != null) {
+                        buildQuotaBlockedMessage(context, cliId, liveQuotaEntry)
                     } else if (outputSb.isNotEmpty()) {
                         outputSb.toString().trim()
                     } else if (!transcriptResponse.isNullOrBlank()) {
