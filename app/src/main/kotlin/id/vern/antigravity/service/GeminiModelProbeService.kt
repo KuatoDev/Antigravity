@@ -354,7 +354,12 @@ object GeminiModelProbeService {
         val pending = models.filter { model ->
             val entry = cached[model.cliId]
             entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
-                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now)))
+                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now))) ||
+                // Re-check the selected model once an hour: a CHAT verdict
+                // from when its quota still worked must not keep it
+                // selectable forever after the quota is exhausted.
+                (model.cliId == prioritizeId && entry != null &&
+                    now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS)
         }.sortedByDescending { it.cliId == prioritizeId }
             .take(MAX_PROBES_PER_CYCLE)
         for ((index, model) in pending.withIndex()) {
