@@ -1829,8 +1829,8 @@ fun ModelsAndUsageSettingsPage(
                 IconButton(
                     onClick = {
                         viewModel.refreshUserQuota(context)
-                        viewModel.refreshCliModels(context)
-                        viewModel.startModelProbeSweep(context)
+                        viewModel.refreshCliModels(context, forceProbe = true)
+                        viewModel.startModelProbeSweep(context, force = true)
                         Toast.makeText(context, context.getString(R.string.settings_refreshing_quota_toast), Toast.LENGTH_SHORT).show()
                     }
                 ) {
@@ -2103,37 +2103,48 @@ fun ModelsAndUsageSettingsPage(
                             cliModels.firstOrNull { it.cliId == id }
                         }
                     } else null
-                    // Key mode only: live sweep progress. The line
-                    // names the model being probed right now and the
-                    // checked count; it goes away when the sweep
-                    // finishes.
-                    if (isKeyMode && modelProbeSweepState.sweeping) {
-                        Text(
-                            text = if (modelProbeSweepState.backoff) {
-                                stringResource(
-                                    R.string.model_probe_paused,
-                                    modelProbeSweepState.checked,
-                                    modelProbeSweepState.total
-                                )
-                            } else if (currentSweepModel != null) {
-                                stringResource(
-                                    R.string.model_probe_checking_model,
-                                    currentSweepModel.displayName,
-                                    modelProbeSweepState.checked,
-                                    modelProbeSweepState.total
-                                )
-                            } else {
-                                stringResource(
-                                    R.string.model_probe_checking_progress,
-                                    modelProbeSweepState.checked,
-                                    modelProbeSweepState.total
-                                )
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // Key mode only: live sweep progress, with a spinner
+                    // so a manual refresh is unmissable from the moment
+                    // it is tapped. The line names the model being
+                    // probed right now and the checked count; it goes
+                    // away when the sweep finishes.
+                    if (isKeyMode && modelProbeSweepState.sweeping && modelProbeSweepState.total > 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(bottom = 8.dp)
-                        )
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (modelProbeSweepState.backoff) {
+                                    stringResource(
+                                        R.string.model_probe_paused,
+                                        modelProbeSweepState.checked,
+                                        modelProbeSweepState.total
+                                    )
+                                } else if (currentSweepModel != null) {
+                                    stringResource(
+                                        R.string.model_probe_checking_model,
+                                        currentSweepModel.displayName,
+                                        modelProbeSweepState.checked,
+                                        modelProbeSweepState.total
+                                    )
+                                } else {
+                                    stringResource(
+                                        R.string.model_probe_checking_progress,
+                                        modelProbeSweepState.checked,
+                                        modelProbeSweepState.total
+                                    )
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     SettingsSectionTitle(title = stringResource(R.string.settings_section_models_providers))
                     SettingsCard {
@@ -2191,6 +2202,13 @@ fun ModelsAndUsageSettingsPage(
                                         } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
                                             statusText = stringResource(R.string.status_model_available)
                                             statusColor = AntigravityGreen
+                                        } else if (probeEntry?.isCheckFailed() == true) {
+                                            // The check itself failed (timeout, 5xx,
+                                            // network error): say so instead of
+                                            // "Not checked yet", which is reserved
+                                            // for models never probed.
+                                            statusText = stringResource(R.string.model_probe_failed)
+                                            statusColor = MaterialTheme.colorScheme.error
                                         } else {
                                             statusText = stringResource(R.string.model_not_checked)
                                             statusColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)

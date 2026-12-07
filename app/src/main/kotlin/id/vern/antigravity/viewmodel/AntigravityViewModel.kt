@@ -505,7 +505,7 @@ class AntigravityViewModel : ViewModel() {
 
     private var modelProbeJob: Job? = null
 
-    fun refreshCliModels(context: Context, force: Boolean = false) {
+    fun refreshCliModels(context: Context, force: Boolean = false, forceProbe: Boolean = false) {
         viewModelScope.launch {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             if (AuthModeStore.isGeminiKeyMode(context)) {
@@ -521,7 +521,7 @@ class AntigravityViewModel : ViewModel() {
                     reconcileSelectionWithCatalog(prefs, geminiResult.models)
                     CliSettingsService.writeCustomModels(context, geminiResult.models)
                     mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
-                    startModelProbe(context, geminiResult.models)
+                    startModelProbe(context, geminiResult.models, force = forceProbe)
                 } else {
                     addLog("Models", "Gemini API model fetch failed: ${geminiResult.error ?: "empty model list"}" + (geminiResult.detail?.let { " — $it" } ?: ""))
                 }
@@ -560,7 +560,7 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
-    private fun startModelProbe(context: Context, models: List<CliModel>) {
+    private fun startModelProbe(context: Context, models: List<CliModel>, force: Boolean = false) {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
         val launchedJob = viewModelScope.launch {
@@ -569,6 +569,7 @@ class AntigravityViewModel : ViewModel() {
                 context,
                 models,
                 prioritizeId = selectedModelCliId.value,
+                forceReprobeUnknown = force,
                 onProgress = { checked, total, currentModelId, backoff ->
                     mutableModelProbeSweepState.value = ModelProbeSweepState(
                         sweeping = true,
@@ -618,13 +619,16 @@ class AntigravityViewModel : ViewModel() {
     // Starts the probe sweep over the current catalog without fetching
     // the catalog first, e.g. when Models & Usage opens while the
     // fetch is throttled. Key mode only; a no-op when there is no
-    // catalog yet or a sweep is already running.
-    fun startModelProbeSweep(context: Context) {
+    // catalog yet or a sweep is already running. A manual refresh
+    // passes force=true: the running sweep may be an automatic one
+    // that skips failed models, so it is cancelled and restarted
+    // with the forced retry.
+    fun startModelProbeSweep(context: Context, force: Boolean = false) {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
-        if (modelProbeJob?.isActive == true) return
+        if (!force && modelProbeJob?.isActive == true) return
         val models = mutableCliModels.value
         if (models.isEmpty()) return
-        startModelProbe(context, models)
+        startModelProbe(context, models, force = force)
     }
 
     fun setAuthMode(context: Context, mode: AuthMode) {

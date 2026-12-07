@@ -1914,7 +1914,8 @@ fun ChatScreen(
             modelsErrorMessage = quotaErrorMessage,
             onRetryLoadModels = {
                 viewModel.refreshUserQuota(context)
-                viewModel.refreshCliModels(context, force = true)
+                viewModel.refreshCliModels(context, force = true, forceProbe = true)
+                viewModel.startModelProbeSweep(context, force = true)
             },
             onModelSelected = { model, thinking, cliId ->
                 viewModel.setModel(context, model, thinking, cliId)

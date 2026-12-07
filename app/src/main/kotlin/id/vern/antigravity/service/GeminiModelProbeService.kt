@@ -39,6 +39,13 @@ data class ProbeEntry(
         val retry = retrySeconds ?: return null
         return (probedAt + retry * 1000L - nowMs) / 1000L
     }
+
+    // A probe that failed without a verdict: timeout, 5xx, or a
+    // network error. A 429 is NOT a failure — the model is
+    // quota-limited, and its own row shows the recovery time.
+    fun isCheckFailed(): Boolean {
+        return verdict == ModelChatVerdict.UNKNOWN && httpCode != 429
+    }
 }
 
 // Progress of a probe sweep, exposed to the UI so the picker and
@@ -396,6 +403,12 @@ object GeminiModelProbeService {
         context: Context,
         models: List<CliModel>,
         prioritizeId: String? = null,
+        // A manual refresh re-probes models whose last check failed,
+        // ignoring the 60-minute lockout: a failed check must not
+        // leave a model looking unprobed for an hour. The automatic
+        // sweep keeps the lockout. Fresh CHAT, NOT_CHAT, and
+        // 429-not-due entries are still skipped.
+        forceReprobeUnknown: Boolean = false,
         onProgress: (checked: Int, total: Int, currentModelId: String?, backoff: Boolean) -> Unit = { _, _, _, _ -> },
         onVerdict: (String, ModelChatVerdict) -> Unit
     ) = withContext(Dispatchers.IO) {
@@ -407,7 +420,8 @@ object GeminiModelProbeService {
             return models.filter { model ->
                 val entry = cached[model.cliId]
                 entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
-                    (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now))) ||
+                    (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now) ||
+                        (forceReprobeUnknown && entry.httpCode != 429))) ||
                     // Re-check the selected model once an hour: a CHAT verdict
                     // from when its quota still worked must not keep it
                     // selectable forever after the quota is exhausted.

@@ -243,11 +243,15 @@ fun ModelSelectorDialog(
                 // Key mode only: a family appears only once its probe
                 // has landed for the selected effort — Available
                 // appears at once, Limited appears disabled, and
-                // families not yet swept do not appear at all.
+                // families not yet swept do not appear at all. A
+                // family whose probe failed stays out too, until a
+                // successful probe lands: a failed check must never
+                // present the family as available.
                 // OAuth lists everything as before.
                 if (!isKeyMode) return@filter true
                 val lookupId = display.cliIdFor(selectedThinking) ?: display.cliId
-                lookupId != null && probeEntries.containsKey(lookupId)
+                val entry = lookupId?.let { probeEntries[it] }
+                entry != null && !entry.isCheckFailed()
             }
     }
 
@@ -314,8 +318,9 @@ fun ModelSelectorDialog(
                 // Key mode only: while the sweep runs, show what has
                 // been checked so far. The list below fills in live
                 // as probes land; the line goes away when the sweep
-                // finishes.
-                if (isKeyMode && sweepState.sweeping) {
+                // finishes. Gated on a non-zero total so a sweep with
+                // nothing due never flashes a "0 of 0" line.
+                if (isKeyMode && sweepState.sweeping && sweepState.total > 0) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
