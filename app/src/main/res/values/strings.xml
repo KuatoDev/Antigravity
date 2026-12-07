@@ -443,6 +443,7 @@
     <string name="daemon_task_status_disabled">Disabled</string>
 
     <string name="model_status_unavailable_account">Unavailable for this account</string>
+    <string name="model_status_not_for_chat">Not for chat</string>
     <string name="model_status_requires_ultra">Requires Ultra plan</string>
     <string name="model_toast_not_available">%1$s is not available for this account</string>
     <string name="model_switched_fallback">%1$s is not available for this account. Switched to %2$s.</string>

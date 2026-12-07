@@ -66,6 +66,7 @@ import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
+import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.service.McpServerItem
 import id.vern.antigravity.ui.components.InstallationProgressDialog
@@ -1731,6 +1732,7 @@ fun ModelsAndUsageSettingsPage(
     val isQuotaLoading by viewModel.isQuotaLoading.collectAsStateWithLifecycle()
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
+    val modelProbeVerdicts by viewModel.modelProbeVerdicts.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit, userEmail) {
         if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
@@ -2029,7 +2031,7 @@ fun ModelsAndUsageSettingsPage(
             }
 
             val availableModels = userQuotaSummary?.availableModels ?: emptyList()
-            val effectiveModels = remember(userQuotaSummary, availableModels, cliModels) {
+            val effectiveModels = remember(userQuotaSummary, availableModels, cliModels, modelProbeVerdicts) {
                 if (cliModels.isNotEmpty()) {
                     cliModels
                         .filter { AgyModelsService.isRealAiModel(it.cliId, it.displayName) }
@@ -2060,7 +2062,8 @@ fun ModelsAndUsageSettingsPage(
                                 provider = cli.provider.ifBlank { AgyModelsService.providerForDisplayName(cli.displayName).ifBlank { "Google" } },
                                 remainingFraction = pct?.let { it / 100.0 },
                                 resetTime = resetT,
-                                availability = availStatus
+                                availability = availStatus,
+                                notForChat = isKeyMode && modelProbeVerdicts[cli.cliId] == ModelChatVerdict.NOT_CHAT
                             )
                         }
                 } else {
@@ -2120,7 +2123,14 @@ fun ModelsAndUsageSettingsPage(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                                         )
-                                        if (m.availability == ModelAvailability.UNAVAILABLE) {
+                                        if (m.notForChat) {
+                                            Text(
+                                                text = stringResource(R.string.model_status_not_for_chat),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                            )
+                                        } else if (m.availability == ModelAvailability.UNAVAILABLE) {
                                             Text(
                                                 text = stringResource(R.string.model_status_unavailable_account),
                                                 style = MaterialTheme.typography.labelSmall,

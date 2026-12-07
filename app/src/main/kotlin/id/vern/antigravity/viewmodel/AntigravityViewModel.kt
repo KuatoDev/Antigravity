@@ -49,6 +49,8 @@ import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.service.CliSettingsService
 import id.vern.antigravity.service.GeminiApiModelsService
+import id.vern.antigravity.service.GeminiModelProbeService
+import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.ConversationTitleGenerator
 import id.vern.antigravity.service.PermissionConfigService
@@ -493,6 +495,11 @@ class AntigravityViewModel : ViewModel() {
     private val mutableCliModels = MutableStateFlow<List<CliModel>>(emptyList())
     val cliModels: StateFlow<List<CliModel>> = mutableCliModels.asStateFlow()
 
+    private val mutableModelProbeVerdicts = MutableStateFlow<Map<String, ModelChatVerdict>>(emptyMap())
+    val modelProbeVerdicts: StateFlow<Map<String, ModelChatVerdict>> = mutableModelProbeVerdicts.asStateFlow()
+
+    private var modelProbeJob: Job? = null
+
     fun refreshCliModels(context: Context, force: Boolean = false) {
         viewModelScope.launch {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -508,6 +515,8 @@ class AntigravityViewModel : ViewModel() {
                         .apply()
                     reconcileSelectionWithCatalog(prefs, geminiResult.models)
                     CliSettingsService.writeCustomModels(context, geminiResult.models)
+                    mutableModelProbeVerdicts.value = GeminiModelProbeService.getVerdicts(context)
+                    startModelProbe(context, geminiResult.models)
                 } else {
                     addLog("Models", "Gemini API model fetch failed: ${geminiResult.error ?: "empty model list"}" + (geminiResult.detail?.let { " — $it" } ?: ""))
                 }
@@ -546,8 +555,20 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    private fun startModelProbe(context: Context, models: List<CliModel>) {
+        if (!AuthModeStore.isGeminiKeyMode(context)) return
+        modelProbeJob?.cancel()
+        modelProbeJob = viewModelScope.launch {
+            GeminiModelProbeService.probeUncachedModels(context, models) { _, _ ->
+                mutableModelProbeVerdicts.value = GeminiModelProbeService.getVerdicts(context)
+            }
+        }
+    }
+
     fun setAuthMode(context: Context, mode: AuthMode) {
         AuthModeStore.setMode(context, mode)
+        modelProbeJob?.cancel()
+        mutableModelProbeVerdicts.value = emptyMap()
         CliSettingsService.applyAuthMode(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val cacheKey = if (mode == AuthMode.GEMINI_KEY) KEY_GEMINI_MODELS_JSON else KEY_CLI_MODELS_JSON
@@ -571,6 +592,9 @@ class AntigravityViewModel : ViewModel() {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
         CliSettingsService.applyAuthMode(context)
         restartCoreService(context)
+        modelProbeJob?.cancel()
+        GeminiModelProbeService.clearVerdicts(context)
+        mutableModelProbeVerdicts.value = emptyMap()
         refreshCliModels(context, force = true)
     }
 
