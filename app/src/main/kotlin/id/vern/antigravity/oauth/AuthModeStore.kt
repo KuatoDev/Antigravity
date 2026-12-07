@@ -14,7 +14,7 @@ object AuthModeStore {
     fun getMode(context: Context): AuthMode {
         val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
         val stored = prefs.getString(KEY_MODE, null)
-        return AuthMode.entries.firstOrNull { it.name == stored } ?: AuthMode.ANTIGRAVITY
+        return AuthMode.entries.firstOrNull { it.name == stored } ?: AuthMode.GEMINI_KEY
     }
 
     fun setMode(context: Context, mode: AuthMode) {
