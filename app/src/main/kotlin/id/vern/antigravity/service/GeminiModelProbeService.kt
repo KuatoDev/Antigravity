@@ -3,13 +3,17 @@ package id.vern.antigravity.service
 import android.content.Context
 import android.util.Log
 import id.vern.antigravity.oauth.AuthModeStore
+import id.vern.antigravity.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.security.MessageDigest
 
 enum class ModelChatVerdict {
@@ -165,6 +169,7 @@ object GeminiModelProbeService {
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
         entries[modelId] = entry
         writeEntries(context, entries)
+        logProbeOutcome(modelId, outcome)
         entry
     }
 
@@ -188,6 +193,7 @@ object GeminiModelProbeService {
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
         entries[modelId] = entry
         writeEntries(context, entries)
+        logProbeOutcome(modelId, outcome)
         entry
     }
 
@@ -199,7 +205,12 @@ object GeminiModelProbeService {
         val quotaWindow: String? = null,
         val quotaLimit: Long? = null,
         val quotaMetric: String? = null,
-        val projectLevelThrottled: Boolean = false
+        val projectLevelThrottled: Boolean = false,
+        // Short, safe reason for a failed probe, for Terminal Logs:
+        // "HTTP 503: The model is overloaded...", "timeout: Read timed
+        // out", "network error: ...". Never includes the request URL
+        // or the API key.
+        val reason: String? = null
     )
 
     private fun entryFromOutcome(outcome: ProbeOutcome, probedAt: Long): ProbeEntry {
@@ -354,9 +365,50 @@ object GeminiModelProbeService {
         return QuotaDetails(kind, window, limit, metric)
     }
 
+    // Short reason for an HTTP error response, for Terminal Logs: the
+    // Google error message's first line, truncated to one line. Falls
+    // back to the bare code when the body carries no message.
+    private fun httpErrorReason(errBody: String, code: Int): String {
+        try {
+            val message = JSONObject(errBody).optJSONObject("error")?.optString("message", "") ?: ""
+            val firstLine = message.lineSequence().firstOrNull()?.trim().orEmpty()
+            if (firstLine.isNotBlank()) return "HTTP $code: ${firstLine.take(120)}"
+        } catch (e: Exception) {
+        }
+        return "HTTP $code"
+    }
+
+    // Short reason for a probe that threw instead of answering: the
+    // exception kind and its first-line message, truncated. The
+    // message never carries the request URL or the API key.
+    private fun exceptionReason(e: Exception): String {
+        val detail = e.message?.lineSequence()?.firstOrNull()?.trim().orEmpty().take(120)
+        return when (e) {
+            is SocketTimeoutException -> if (detail.isBlank()) "timeout" else "timeout: $detail"
+            is UnknownHostException -> if (detail.isBlank()) "DNS error" else "DNS error: $detail"
+            is IOException -> if (detail.isBlank()) "network error" else "network error: $detail"
+            else -> if (detail.isBlank()) e.javaClass.simpleName else "${e.javaClass.simpleName}: $detail"
+        }
+    }
+
+    // One line per probe outcome, to Terminal Logs via AppLogger as
+    // well as logcat: model ID, verdict, HTTP code, and the failure
+    // reason. Failures go to AppLogger.e so they stand out; every
+    // other outcome is AppLogger.d.
+    private fun logProbeOutcome(modelId: String, outcome: ProbeOutcome) {
+        val failed = outcome.verdict == ModelChatVerdict.UNKNOWN && outcome.httpCode != 429
+        val line = buildString {
+            append("Probe $modelId: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
+            outcome.reason?.let { append(" - $it") }
+            outcome.retrySeconds?.let { append(", retry in ${it}s") }
+        }
+        Log.d(TAG, line)
+        if (failed) AppLogger.e(TAG, line) else AppLogger.d(TAG, line)
+    }
+
     private suspend fun probeModelWithCode(context: Context, modelId: String): ProbeOutcome = withContext(Dispatchers.IO) {
         val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
-        if (apiKey.isEmpty()) return@withContext ProbeOutcome(ModelChatVerdict.UNKNOWN, null)
+        if (apiKey.isEmpty()) return@withContext ProbeOutcome(ModelChatVerdict.UNKNOWN, null, reason = "no API key")
         val encodedId = URLEncoder.encode(modelId, "UTF-8")
         try {
             val conn = URL("$GENERATE_ENDPOINT/$encodedId:generateContent").openConnection() as HttpURLConnection
@@ -393,9 +445,9 @@ object GeminiModelProbeService {
                 code == 429 && hasZeroQuotaLimit(errBody) -> ModelChatVerdict.NOT_CHAT
                 else -> ModelChatVerdict.UNKNOWN
             }
-            ProbeOutcome(verdict, code, retrySeconds, quotaDetails?.kind, quotaDetails?.window, quotaDetails?.limit, quotaDetails?.metric, projectLevelThrottled = projectThrottled)
+            ProbeOutcome(verdict, code, retrySeconds, quotaDetails?.kind, quotaDetails?.window, quotaDetails?.limit, quotaDetails?.metric, projectLevelThrottled = projectThrottled, reason = httpErrorReason(errBody, code))
         } catch (e: Exception) {
-            ProbeOutcome(ModelChatVerdict.UNKNOWN, null)
+            ProbeOutcome(ModelChatVerdict.UNKNOWN, null, reason = exceptionReason(e))
         }
     }
 
@@ -440,6 +492,7 @@ object GeminiModelProbeService {
         var backoffRounds = 0
         var pending = computePending(System.currentTimeMillis())
         total = pending.size
+        AppLogger.d(TAG, "Probe sweep started: $total models due${if (forceReprobeUnknown) " (forced re-probe of failed checks)" else ""}")
         onProgress(0, total, null, false)
         while (pending.isNotEmpty()) {
             var backedOff = false
@@ -453,7 +506,7 @@ object GeminiModelProbeService {
                 entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
                 writeEntries(context, entries)
                 onVerdict(model.cliId, outcome.verdict)
-                Log.d(TAG, "Probe ${model.cliId}: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
+                logProbeOutcome(model.cliId, outcome)
                 checked++
                 if (outcome.httpCode == 429 && outcome.projectLevelThrottled) {
                     consecutiveProject429++
@@ -467,6 +520,7 @@ object GeminiModelProbeService {
                     }
                     if (consecutiveProject429 >= 2) {
                         Log.d(TAG, "Probe backing off ${backoffDelayMs}ms: project-level quota throttle; ${total - checked} due models resume after the pause")
+                        AppLogger.d(TAG, "Probe backing off ${backoffDelayMs}ms: project-level quota throttle; ${total - checked} due models resume after the pause")
                         backedOff = true
                         break
                     }
@@ -480,6 +534,7 @@ object GeminiModelProbeService {
             backoffRounds++
             if (backoffRounds > MAX_BACKOFF_ROUNDS) {
                 Log.d(TAG, "Probe stopping after $MAX_BACKOFF_ROUNDS backoff rounds; ${pending.size} models stay due for the next trigger")
+                AppLogger.d(TAG, "Probe stopping after $MAX_BACKOFF_ROUNDS backoff rounds; ${pending.size} models stay due for the next trigger")
                 break
             }
             total = maxOf(total, checked + pending.size)
@@ -487,6 +542,7 @@ object GeminiModelProbeService {
             delay(backoffDelayMs)
             pending = computePending(System.currentTimeMillis())
         }
+        AppLogger.d(TAG, "Probe sweep finished: $checked of $total checked")
         onProgress(checked, total, null, false)
     }
 }

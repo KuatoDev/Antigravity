@@ -2045,11 +2045,15 @@ fun ModelsAndUsageSettingsPage(
                         // OAuth lists everything as before.
                         .filter { !isKeyMode || it.effort.isEmpty() }
                         .filter { model ->
-                            // NOT_CHAT stays hidden. A 429 model stays
-                            // visible but limited (see the row below) so its
-                            // recovery time remains visible.
+                            // NOT_CHAT stays hidden, and so does a failed
+                            // check: a model that cannot be used right
+                            // now should not appear in the list. A 429
+                            // model stays visible but limited (see the
+                            // row below) so its recovery time remains
+                            // visible.
                             val probeEntry = modelProbeEntries[model.cliId]
-                            probeEntry?.verdict != ModelChatVerdict.NOT_CHAT
+                            probeEntry?.verdict != ModelChatVerdict.NOT_CHAT &&
+                                probeEntry?.isCheckFailed() != true
                         }
                         .map { cli ->
                             val matchingAvail = availableModels.firstOrNull { avail ->
@@ -2207,13 +2211,6 @@ fun ModelsAndUsageSettingsPage(
                                         } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
                                             statusText = stringResource(R.string.status_model_available)
                                             statusColor = AntigravityGreen
-                                        } else if (probeEntry?.isCheckFailed() == true) {
-                                            // The check itself failed (timeout, 5xx,
-                                            // network error): say so instead of
-                                            // "Not checked yet", which is reserved
-                                            // for models never probed.
-                                            statusText = stringResource(R.string.model_probe_failed)
-                                            statusColor = MaterialTheme.colorScheme.error
                                         } else {
                                             statusText = stringResource(R.string.model_not_checked)
                                             statusColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
