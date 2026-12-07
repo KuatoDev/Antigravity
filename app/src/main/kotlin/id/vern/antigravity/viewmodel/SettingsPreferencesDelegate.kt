@@ -198,7 +198,7 @@ class SettingsPreferencesDelegate {
             return
         }
         val cleanCliId = cliId?.let { AgyModelsService.cleanModelId(it) }
-            ?.takeIf { AgyModelsService.isRealAiModel(it) }
+            ?.takeIf { AgyModelsService.isUsableStoredModelId(it) }
         if (cliId != null && cleanCliId == null) {
             onLog("Model", "Rejected invalid model id: $cliId")
         }
@@ -633,7 +633,7 @@ class SettingsPreferencesDelegate {
     }
 
     fun setSelectedModelCliIdDirect(cliId: String?) {
-        mutableSelectedModelCliId.value = cliId?.takeIf { AgyModelsService.isRealAiModel(it) }
+        mutableSelectedModelCliId.value = cliId?.takeIf { AgyModelsService.isUsableStoredModelId(it) }
     }
 
     fun setThinkingBudgetDirect(budget: String) {

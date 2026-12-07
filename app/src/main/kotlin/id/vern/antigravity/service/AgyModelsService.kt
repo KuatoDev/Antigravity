@@ -70,6 +70,17 @@ object AgyModelsService {
         return true
     }
 
+    // Stricter gate for a stored/selected model ID before it is persisted or
+    // sent to the CLI. isRealAiModel alone passes synthetic IDs such as
+    // MODEL_PLACEHOLDER_M528: lowercased it is a valid slug. Real catalog IDs
+    // in this app are always lowercase slugs and never placeholders.
+    fun isUsableStoredModelId(modelId: String): Boolean {
+        if (!isRealAiModel(modelId)) return false
+        if (modelId.contains("placeholder", ignoreCase = true)) return false
+        if (modelId != modelId.lowercase()) return false
+        return true
+    }
+
     fun providerForDisplayName(displayName: String): String = when {
         displayName.contains("claude", ignoreCase = true) || displayName.contains("anthropic", ignoreCase = true) -> "Anthropic"
         displayName.contains("gpt", ignoreCase = true) || displayName.contains("openai", ignoreCase = true) -> "OpenAI"
