@@ -2,7 +2,7 @@
 
   <img src="app/src/main/res/drawable-nodpi/ic_launcher_logo.png" alt="Antigravity Logo" width="88" height="88" style="border-radius: 18px;" />
 
-  # Antigravity for Android
+  # Antigraviton for Android
 
   <p align="center">
     <a href="README.md"><img src="https://img.shields.io/badge/English-007ACC?style=for-the-badge" alt="English" /></a>
@@ -22,7 +22,7 @@
 
 </div>
 
-Antigravity for Android runs Google Antigravity AI coding agents on Android devices. It provides a standalone ARM64 Linux userspace with a native Jetpack Compose UI, enabling the agent to inspect workspace files, edit code, and run terminal commands (`git`, `bash`, `python`, `pkg`) directly on your phone without a PC.
+Antigraviton for Android runs Google Antigravity AI coding agents on Android devices. It provides a standalone ARM64 Linux userspace with a native Jetpack Compose UI, enabling the agent to inspect workspace files, edit code, and run terminal commands (`git`, `bash`, `python`, `pkg`) directly on your phone without a PC.
 
 ## Features
 
@@ -50,7 +50,7 @@ Antigravity for Android runs Google Antigravity AI coding agents on Android devi
 
 ## Donation
 
-If you find Antigravity for Android useful and want to support its development, you can donate via:
+If you find Antigraviton for Android useful and want to support its development, you can donate via:
 
 <div align="center">
 

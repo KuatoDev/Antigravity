@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <string name="app_name">Antigravity</string>
-    <string name="app_tagline">Google Antigravity untuk Android</string>
+    <string name="app_name">Antigraviton</string>
+    <string name="app_tagline">Antigraviton untuk Android</string>
 
     <string name="splash_subtitle">Agen AI Otonom untuk Android</string>
     <string name="splash_setup_running">Menyiapkan environment Antigravity CLI...</string>
-    <string name="splash_setup_complete">Setup berhasil diselesaikan! Membuka Antigravity...</string>
+    <string name="splash_setup_complete">Setup berhasil diselesaikan! Membuka Antigraviton...</string>
     <string name="splash_setup_failed">Terjadi kesalahan selama proses setup</string>
     <string name="splash_btn_copy_logs">Salin Log</string>
     <string name="splash_btn_export_logs">Ekspor Log</string>
@@ -16,12 +16,12 @@
     <string name="splash_logs_export_failed">Gagal mengekspor log: %1$s</string>
     <string name="splash_terminal_title">Log Eksekusi Langsung</string>
     <string name="splash_status_requesting_permission">Meminta izin akses sistem...</string>
-    <string name="splash_status_initializing">Menginisialisasi Antigravity...</string>
+    <string name="splash_status_initializing">Menginisialisasi Antigraviton...</string>
     <string name="splash_error_bootstrap_extract">Gagal mengekstrak bootstrap &amp; mesin Linux.</string>
-    <string name="splash_error_log_title">Log Error Antigravity</string>
+    <string name="splash_error_log_title">Log Error Antigraviton</string>
     <string name="splash_logs_copied_toast">Log error disalin ke papan klip!</string>
     <string name="splash_permission_storage_title">Izin Akses Penyimpanan Diperlukan</string>
-    <string name="splash_permission_storage_desc">Antigravity memerlukan Akses Semua File untuk menginstal runtime Linux, menjalankan developer tools, dan mengelola file project Anda.</string>
+    <string name="splash_permission_storage_desc">Antigraviton memerlukan Akses Semua File untuk menginstal runtime Linux, menjalankan developer tools, dan mengelola file project Anda.</string>
     <string name="splash_permission_grant_btn">Berikan Izin Akses Berkas</string>
 
     <string name="action_settings">Pengaturan</string>
@@ -32,10 +32,10 @@
     <string name="status_setup_needed">Perlu Pengaturan Awal</string>
     <string name="status_authenticated">Terhubung &amp; Telah Masuk</string>
 
-    <string name="chat_input_hint">Tanyakan Antigravity atau ketik prompt...</string>
+    <string name="chat_input_hint">Tanyakan Antigraviton atau ketik prompt...</string>
     <string name="chat_send">Kirim</string>
     <string name="chat_attach_file">Lampirkan Berkas</string>
-    <string name="chat_welcome_title">Selamat Datang di Antigravity</string>
+    <string name="chat_welcome_title">Selamat Datang di Antigraviton</string>
     <string name="chat_welcome_desc">AI coding agent dengan Google Antigravity CLI dan model Gemini. Ajukan pertanyaan coding, generate project, atau atur konfigurasi di Setelan.</string>
     <string name="chat_copy_code">Salin Kode</string>
     <string name="chat_copied">Disalin ke papan klip</string>
@@ -45,7 +45,7 @@
     <string name="chat_attachment_limit_reached">Maksimal 5 lampiran</string>
     <string name="chat_empty_history">Belum ada pesan</string>
     <string name="chat_clear">Hapus Chat</string>
-    <string name="chat_thinking">Antigravity sedang memproses...</string>
+    <string name="chat_thinking">Antigraviton sedang memproses...</string>
 
     <string name="settings_title">Pengaturan</string>
     <string name="settings_section_appearance">Tampilan &amp; Layout</string>
@@ -58,10 +58,10 @@
     <string name="settings_package_label">Package Name</string>
     <string name="settings_version_label">Versi</string>
     <string name="settings_env_label">Environment</string>
-    <string name="settings_env_val">Antigravity Userspace Native (Bionic ARM64)</string>
+    <string name="settings_env_val">Antigraviton Userspace Native (Bionic ARM64)</string>
 
     <string name="google_signin_title">Masuk dengan Google</string>
-    <string name="google_signin_desc">Ketuk tombol di bawah untuk masuk dengan akun Google Anda. Browser akan terbuka, dan setelah akses disetujui, Antigravity akan terhubung secara otomatis.</string>
+    <string name="google_signin_desc">Ketuk tombol di bawah untuk masuk dengan akun Google Anda. Browser akan terbuka, dan setelah akses disetujui, Antigraviton akan terhubung secara otomatis.</string>
     <string name="google_signin_btn">Buka Masuk Google</string>
     <string name="google_signin_code_label">Tempel Kode Otorisasi atau Token</string>
     <string name="google_signin_code_placeholder">Tempel kode otentikasi dari browser di sini...</string>
@@ -134,7 +134,7 @@
     <string name="account_not_signed_in">Belum masuk</string>
     <string name="account_not_authenticated">Belum terotentikasi</string>
     <string name="account_tap_to_sign_in">Belum masuk (Ketuk untuk masuk)</string>
-    <string name="account_sign_in_title">Masuk ke Antigravity</string>
+    <string name="account_sign_in_title">Masuk ke Antigraviton</string>
     <string name="account_details_header">Rincian Otentikasi</string>
     <string name="account_token_path">Berkas Token: ~/.gemini/antigravity-oauth-token</string>
     <string name="account_status_active">Status Sesi: OAuth 2.0 Aktif</string>
@@ -150,7 +150,7 @@
     <string name="account_token_copied">Token akses berhasil disalin ke papan klip</string>
     <string name="account_btn_models_usage">Model &amp; Penggunaan</string>
     <string name="auth_mode_title">Mode Otentikasi</string>
-    <string name="auth_mode_antigravity">Antigravity</string>
+    <string name="auth_mode_antigravity">Antigraviton</string>
     <string name="auth_mode_antigravity_desc">Masuk dengan akun Google kamu</string>
     <string name="auth_mode_gemini_key">Gemini API Key</string>
     <string name="auth_mode_gemini_key_desc">Pakai Gemini API key sendiri sebagai pengganti login</string>
@@ -177,7 +177,7 @@
 
     <string name="settings_about_title">Tentang</string>
     <string name="settings_about_subtitle">Versi aplikasi, repositori, kontributor, dan arsitektur.</string>
-    <string name="about_app_name">Antigravity untuk Android</string>
+    <string name="about_app_name">Antigraviton untuk Android</string>
     <string name="about_version">Versi Aplikasi %s</string>
     <string name="about_repo_header">Repositori GitHub</string>
     <string name="about_contributors_header">Kontributor &amp; Referensi</string>
@@ -294,7 +294,7 @@
     <string name="chat_btn_send">Kirim</string>
     <string name="chat_btn_stop">Berhenti</string>
     <string name="chat_voice_input">Input suara</string>
-    <string name="chat_voice_prompt">Bicara perintah untuk Antigravity...</string>
+    <string name="chat_voice_prompt">Bicara perintah untuk Antigraviton...</string>
     <string name="chat_voice_unavailable">Input suara tidak tersedia: %s</string>
     <string name="chat_model_select">Pilih model</string>
     <string name="chat_mention_file">File workspace</string>
@@ -410,10 +410,10 @@
     <string name="drawer_collapse_section">Ciutkan Bagian</string>
     <string name="drawer_expand_section">Bentangkan Bagian</string>
 
-    <string name="notification_channel_name">Layanan Latar Belakang Antigravity</string>
-    <string name="notification_channel_desc">Eksekutor latar belakang dan pengawas proses Antigravity</string>
-    <string name="notification_engine_active">Antigravity Aktif</string>
-    <string name="notification_engine_running">Antigravity Engine Berjalan</string>
+    <string name="notification_channel_name">Layanan Latar Belakang Antigraviton</string>
+    <string name="notification_channel_desc">Eksekutor latar belakang dan pengawas proses Antigraviton</string>
+    <string name="notification_engine_active">Antigraviton Aktif</string>
+    <string name="notification_engine_running">Antigraviton Engine Berjalan</string>
     <string name="notification_agent_working">Agen sedang bekerja…</string>
     <string name="notification_agent_command">Menjalankan: %1$s</string>
     <string name="notification_agent_responding">Menulis respons…</string>
@@ -538,7 +538,7 @@
     <string name="editor_mode_preview">Pratinjau</string>
     <string name="editor_mode_raw">Raw</string>
 
-    <string name="about_btn_repo_antigravity">Antigravity</string>
+    <string name="about_btn_repo_antigravity">Antigraviton</string>
     <string name="about_btn_repo_bootstrap">Bootstrap</string>
     <string name="about_btn_repo_catalogue">Skills &amp; Plugin</string>
     <string name="chat_security_preset">Preset Keamanan</string>
@@ -632,7 +632,7 @@
     <string name="theme_color_foreground">Foreground</string>
     <string name="theme_color_accent">Aksen (Biru)</string>
 
-    <string name="crash_log_title">Log Crash Antigravity</string>
+    <string name="crash_log_title">Log Crash Antigraviton</string>
 
     <string name="update_available_prefix">Pembaruan Tersedia:</string>
     <string name="downloading_update">Mengunduh Pembaruan…</string>
@@ -668,12 +668,12 @@
     <string name="model_toast_requires_ultra">%1$s memerlukan langganan Google AI Ultra</string>
     <string name="workspace_label">Ruang Kerja: %1$s</string>
     <string name="agent_done_notification_channel_name">Respons Agen</string>
-    <string name="agent_done_notification_channel_desc">Notifikasi saat Antigravity selesai berpikir di latar belakang</string>
-    <string name="agent_done_notification_title">Antigravity selesai</string>
-    <string name="agent_done_notification_title_duration">Antigravity selesai · %1$s</string>
-    <string name="agent_error_notification_title">Antigravity · Gagal</string>
+    <string name="agent_done_notification_channel_desc">Notifikasi saat Antigraviton selesai berpikir di latar belakang</string>
+    <string name="agent_done_notification_title">Antigraviton selesai</string>
+    <string name="agent_done_notification_title_duration">Antigraviton selesai · %1$s</string>
+    <string name="agent_error_notification_title">Antigraviton · Gagal</string>
     <string name="settings_notify_on_completion_title">Notifikasi saat selesai merespons</string>
-    <string name="settings_notify_on_completion_desc">Kirim notifikasi saat Antigravity selesai berpikir ketika aplikasi di latar belakang atau layar mati.</string>
+    <string name="settings_notify_on_completion_desc">Kirim notifikasi saat Antigraviton selesai berpikir ketika aplikasi di latar belakang atau layar mati.</string>
     <string name="file_opener_not_found">Berkas tidak ditemukan: %1$s</string>
     <string name="file_opener_cannot_open">Tidak dapat membuka: %1$s</string>
     <string name="file_opener_cannot_share">Tidak dapat membagikan berkas: %1$s</string>
@@ -751,7 +751,7 @@
     <string name="settings_your_plan_format">Paket Kamu: %1$s</string>
     <string name="settings_section_model_credits">Kredit Model</string>
     <string name="settings_enable_ai_credit_overages_title">Aktifkan Kelebihan Kredit AI</string>
-    <string name="settings_enable_ai_credit_overages_desc">Saat diaktifkan, Antigravity akan menggunakan kredit AI kamu untuk memenuhi permintaan model setelah kuota model kamu habis. Antigravity akan selalu menggunakan kuota model kamu terlebih dahulu sebelum menggunakan kredit AI.</string>
+    <string name="settings_enable_ai_credit_overages_desc">Saat diaktifkan, Antigraviton akan menggunakan kredit AI kamu untuk memenuhi permintaan model setelah kuota model kamu habis. Antigraviton akan selalu menggunakan kuota model kamu terlebih dahulu sebelum menggunakan kredit AI.</string>
     <string name="settings_no_quota_info">Tidak ada informasi kuota yang tersedia untuk akun ini.</string>
     <string name="settings_section_models_providers">Model &amp; Provider</string>
     <string name="settings_provider_models_format">Model %1$s</string>
@@ -799,7 +799,7 @@
     <string name="customization_desc_community_skill_from">Skill komunitas dari %1$s</string>
     <string name="customization_desc_plugin_skill_from">Skill plugin dari %1$s</string>
     <string name="customization_desc_workspace_skill">Skill workspace</string>
-    <string name="customization_desc_plugin_extension">Ekstensi plugin untuk Antigravity</string>
+    <string name="customization_desc_plugin_extension">Ekstensi plugin untuk Antigraviton</string>
     <string name="customization_desc_core_global_rules">Perilaku global inti dan standar eksekusi lingkungan</string>
     <string name="customization_desc_plugin_rules_for">Aturan plugin untuk %1$s</string>
     <string name="chat_step_thought">Pemikiran</string>
@@ -825,8 +825,8 @@
     <string name="quota_group_models_within">Model dalam grup ini: %1$s</string>
     <string name="splash_status_checking_bootstrap">Memeriksa bootstrap userspace Linux...</string>
     <string name="splash_error_bootstrap_extract_detail">Gagal mengekstrak bootstrap. Pastikan penyimpanan internal perangkat mencukupi.</string>
-    <string name="splash_status_starting_core_service">Memulai Antigravity Core Service...</string>
-    <string name="splash_status_ready">Antigravity siap</string>
+    <string name="splash_status_starting_core_service">Memulai Antigraviton Core Service...</string>
+    <string name="splash_status_ready">Antigraviton siap</string>
     <string name="quota_network_error">Kesalahan jaringan saat mengambil kuota.</string>
     <string name="vm_logs_exported">Log diekspor: %1$s</string>
     <string name="chat_generation_stopped_by_user">[Generasi dihentikan oleh pengguna]</string>
