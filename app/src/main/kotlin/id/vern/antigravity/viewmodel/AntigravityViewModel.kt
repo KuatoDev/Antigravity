@@ -76,8 +76,10 @@ import id.vern.antigravity.util.AppLogger
 import id.vern.antigravity.util.AppUpdateState
 import id.vern.antigravity.util.UpdateChecker
 import android.content.pm.PackageManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -93,6 +95,8 @@ import android.provider.DocumentsContract
 import android.util.Log
 import android.system.Os
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -215,6 +219,11 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
+        const val KEY_CLI_SESSION_MAP_BAK = "ag_cli_session_map_bak"
+        const val MAX_QUEUED_MESSAGES = 20
+        const val MAX_LIVE_CONVERSATIONS = 8
+        const val STALL_WATCHDOG_TIMEOUT_MS = 5L * 60L * 1000L
+        const val STALL_WATCHDOG_CHECK_MS = 30_000L
     }
 
     private val projectWorkspaceDelegate = ProjectWorkspaceDelegate()
@@ -294,6 +303,9 @@ class AntigravityViewModel : ViewModel() {
 
     private val mutableQueuedMessages = MutableStateFlow<List<QueuedMessage>>(emptyList())
     val queuedMessages: StateFlow<List<QueuedMessage>> = mutableQueuedMessages.asStateFlow()
+    // QueuedMessage itself (data/) carries no conversation id, so the origin
+    // conversation is kept here, keyed by queued-message id (VM-V-07).
+    private val queuedMessageConversations = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val mutableActiveWorkingStatus = MutableStateFlow<String?>(null)
     val activeWorkingStatus: StateFlow<String?> = mutableActiveWorkingStatus.asStateFlow()
@@ -315,7 +327,9 @@ class AntigravityViewModel : ViewModel() {
     val activeEditorTabId: StateFlow<String?> = editorSessionDelegate.activeTabId
 
     fun openFileInEditor(file: File) = editorSessionDelegate.openFile(file)
-    fun closeEditorTab(tabId: String) = editorSessionDelegate.closeTab(tabId)
+    fun closeEditorTab(tabId: String): Boolean = editorSessionDelegate.closeTab(tabId)
+    fun isEditorTabDirty(tabId: String): Boolean = editorSessionDelegate.isTabDirty(tabId)
+    fun forceCloseEditorTab(tabId: String): Boolean = editorSessionDelegate.closeTab(tabId, force = true)
     fun selectEditorTab(tabId: String) = editorSessionDelegate.selectTab(tabId)
     fun updateEditorContent(tabId: String, newContent: String) = editorSessionDelegate.updateContent(tabId, newContent)
     fun setEditorTabDiffView(tabId: String, isDiff: Boolean) = editorSessionDelegate.setDiffView(tabId, isDiff)
@@ -345,23 +359,49 @@ class AntigravityViewModel : ViewModel() {
 
     private val convIdToCliSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // Set when the stored session map failed to parse (and its backup too):
+    // persisting the possibly-partial in-memory map would then destroy the
+    // stored one, so persistCliSessionMap refuses until a good load happens.
+    @Volatile
+    private var cliSessionMapLoadFailed = false
+
     private fun persistCliSessionMap(context: Context) {
+        if (cliSessionMapLoadFailed) return
         try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val json = JSONObject()
             for ((convId, cliSessionId) in convIdToCliSessionId) {
                 json.put(convId, cliSessionId)
             }
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_CLI_SESSION_MAP, json.toString())
-                .apply()
+            val editor = prefs.edit()
+            val previous = prefs.getString(KEY_CLI_SESSION_MAP, null)
+            if (previous != null) editor.putString(KEY_CLI_SESSION_MAP_BAK, previous)
+            editor.putString(KEY_CLI_SESSION_MAP, json.toString())
+            // commit(), not apply(): this map is small and written rarely,
+            // and a process death right after a session is detected must not
+            // lose the mapping.
+            editor.commit()
         } catch (e: Exception) {}
     }
 
     private fun loadPersistedCliSessionMap(context: Context) {
         try {
-            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_CLI_SESSION_MAP, null) ?: return
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_CLI_SESSION_MAP, null) ?: return
+            if (parseCliSessionMap(raw)) return
+            val backup = prefs.getString(KEY_CLI_SESSION_MAP_BAK, null)
+            if (!backup.isNullOrBlank() && parseCliSessionMap(backup)) {
+                addLog("Session", "CLI session map was corrupt; restored from backup")
+                return
+            }
+            cliSessionMapLoadFailed = true
+        } catch (e: Exception) {
+            cliSessionMapLoadFailed = true
+        }
+    }
+
+    private fun parseCliSessionMap(raw: String): Boolean {
+        return try {
             val json = JSONObject(raw)
             val keys = json.keys()
             while (keys.hasNext()) {
@@ -371,7 +411,10 @@ class AntigravityViewModel : ViewModel() {
                     convIdToCliSessionId[convId] = cliSessionId
                 }
             }
-        } catch (e: Exception) {}
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     private fun removePersistedCliSessionMapping(convId: String) {
@@ -483,7 +526,7 @@ class AntigravityViewModel : ViewModel() {
                         avail.matches(cli.displayName)
                     }
                 }
-                if (hasUnmappedCliModel) {
+                if (hasUnmappedCliModel && !AuthModeStore.isGeminiKeyMode(context)) {
                     val refreshedQuota = CloudCodeQuotaService.fetchQuotaSummary(context, mutableCodeAssistTier.value)
                     if (refreshedQuota != null) {
                         mutableUserQuotaSummary.value = refreshedQuota
@@ -491,7 +534,7 @@ class AntigravityViewModel : ViewModel() {
                 }
             } else {
                 val quotaFallback = mutableUserQuotaSummary.value?.pickerModels.orEmpty()
-                if (mutableCliModels.value.isEmpty() && quotaFallback.isNotEmpty()) {
+                if (mutableCliModels.value.isEmpty() && quotaFallback.isNotEmpty() && !AuthModeStore.isGeminiKeyMode(context)) {
                     adoptCliCatalog(context, quotaFallback)
                     addLog("Models", "Adopted backend model catalog as fallback (${quotaFallback.size} models)")
                 } else if (mutableCliModels.value.isNotEmpty()) {
@@ -550,29 +593,35 @@ class AntigravityViewModel : ViewModel() {
             addLog("Model", "Cleared invalid stored model id: $currentId")
             currentId = null
         }
-        if (catalog.isEmpty()) return
+        if (catalog.isEmpty()) {
+            // No catalog means no valid selection: clear the pin explicitly
+            // instead of leaving a stale model id behind.
+            settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
+            prefs.edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
+            addLog("Model", "CLI catalog empty; stored model id cleared")
+            return
+        }
         if (currentId != null && catalog.any { it.cliId == currentId }) return
         val currentName = selectedModel.value
         val family = catalog.filter { it.displayName == currentName }
-        val adopted = when {
+        // Both branches yield an entry for a non-empty catalog, so `adopted`
+        // is never null here; the empty-catalog case is handled above and
+        // the old dead `else { remove pin }` branch is gone.
+        val adopted: CliModel = when {
             family.isNotEmpty() -> family.firstOrNull { it.effort.equals(thinkingBudget.value, ignoreCase = true) }
                 ?: family.firstOrNull { it.effort.isEmpty() }
-                ?: family.firstOrNull()
-            else -> defaultCatalogEntry(catalog)
+                ?: family.first()
+            else -> defaultCatalogEntry(catalog) ?: catalog.first()
         }
-        settingsPreferencesDelegate.setSelectedModelCliIdDirect(adopted?.cliId)
+        settingsPreferencesDelegate.setSelectedModelCliIdDirect(adopted.cliId)
         val editor = prefs.edit()
-        if (adopted != null) {
-            editor.putString(KEY_SELECTED_MODEL_CLI_ID, adopted.cliId)
-            settingsPreferencesDelegate.setSelectedModelDirect(adopted.displayName)
-            settingsPreferencesDelegate.setThinkingBudgetDirect(adopted.effort)
-            editor.putString(KEY_SELECTED_MODEL, adopted.displayName)
-            editor.putString(KEY_THINKING_BUDGET, adopted.effort)
-        } else {
-            editor.remove(KEY_SELECTED_MODEL_CLI_ID)
-        }
+        editor.putString(KEY_SELECTED_MODEL_CLI_ID, adopted.cliId)
+        settingsPreferencesDelegate.setSelectedModelDirect(adopted.displayName)
+        settingsPreferencesDelegate.setThinkingBudgetDirect(adopted.effort)
+        editor.putString(KEY_SELECTED_MODEL, adopted.displayName)
+        editor.putString(KEY_THINKING_BUDGET, adopted.effort)
         editor.apply()
-        addLog("Model", "CLI catalog changed; stored model id reconciled to ${adopted?.cliId ?: "(CLI default)"}")
+        addLog("Model", "CLI catalog changed; stored model id reconciled to ${adopted.cliId}")
     }
 
     private fun defaultCatalogEntry(catalog: List<CliModel> = mutableCliModels.value): CliModel? {
@@ -584,6 +633,11 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun refreshUserQuota(context: Context) {
+        // In Gemini API key mode there is no OAuth quota: fetchQuotaSummary
+        // can still return a non-null summary (CLI /usage, local language
+        // server), and adopting its OAuth picker models would contaminate
+        // the key-mode catalog. Skip the whole refresh in key mode.
+        if (AuthModeStore.isGeminiKeyMode(context)) return
         viewModelScope.launch {
             mutableIsQuotaLoading.value = true
             mutableQuotaErrorMessage.value = null
@@ -592,8 +646,8 @@ class AntigravityViewModel : ViewModel() {
                 val quota = CloudCodeQuotaService.fetchQuotaSummary(context, tier)
                 mutableCodeAssistTier.value = tier
                 mutableUserQuotaSummary.value = quota
-                if (mutableCliModels.value.isEmpty() && !quota?.pickerModels.isNullOrEmpty()) {
-                    adoptCliCatalog(context, quota!!.pickerModels)
+                if (mutableCliModels.value.isEmpty()) {
+                    quota?.pickerModels?.takeIf { it.isNotEmpty() }?.let { adoptCliCatalog(context, it) }
                 }
 
                 refreshCliModels(context)
@@ -643,28 +697,34 @@ class AntigravityViewModel : ViewModel() {
     val showModelSelector: StateFlow<Boolean> = mutableShowModelSelector.asStateFlow()
 
     fun loadPreferences(context: Context) {
-        settingsPreferencesDelegate.loadPreferences(
-            context = context,
-            onCliModelsDecoded = { mutableCliModels.value = it },
-            onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
-        )
-        if (AuthModeStore.isGeminiKeyMode(context)) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val geminiJson = prefs.getString(KEY_GEMINI_MODELS_JSON, null)
-            mutableCliModels.value = if (!geminiJson.isNullOrBlank()) {
-                AgyModelsService.decodeCliModels(geminiJson)
-            } else {
-                emptyList()
+        // MainActivity calls this from onCreate (main thread), but the load
+        // reads the conversation-history JSON and scans rules/skills from
+        // disk. Run it on Dispatchers.IO; state updates below are all
+        // StateFlow writes, which are thread-safe.
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsPreferencesDelegate.loadPreferences(
+                context = context,
+                onCliModelsDecoded = { mutableCliModels.value = it },
+                onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
+            )
+            if (AuthModeStore.isGeminiKeyMode(context)) {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val geminiJson = prefs.getString(KEY_GEMINI_MODELS_JSON, null)
+                mutableCliModels.value = if (!geminiJson.isNullOrBlank()) {
+                    AgyModelsService.decodeCliModels(geminiJson)
+                } else {
+                    emptyList()
+                }
             }
+            refreshAuthState(context)
+            refreshPermissions(context)
+            refreshRules(context)
+            refreshSkills(context)
+            refreshPlugins(context)
+            refreshMcpServers(context)
+            loadProjects(context)
+            loadConversationHistory(context)
         }
-        refreshAuthState(context)
-        refreshPermissions(context)
-        refreshRules(context)
-        refreshSkills(context)
-        refreshPlugins(context)
-        refreshMcpServers(context)
-        loadProjects(context)
-        loadConversationHistory(context)
     }
 
     fun setModel(context: Context, model: String, budget: String = thinkingBudget.value, cliId: String? = null) {
@@ -914,26 +974,40 @@ class AntigravityViewModel : ViewModel() {
 
     override fun onCleared() {
         super.onCleared()
-        try {
-            val appContext = AntigravityApp.instance
-            val activeId = activeConversationId.value
-            val convIds = (conversationLiveMessages.keys + listOfNotNull(activeId)).distinct()
-            for (convId in convIds) {
-                var messages = conversationLiveMessages[convId]
-                if (messages == null && convId == activeId) {
-                    messages = mutableChatMessages.value
+        // onCleared runs on the main thread and is NOT called on process
+        // death, so this is a best-effort save for a normal destroy only.
+        // The progressive snapshot during a turn is what protects against
+        // process death. A detached IO scope is used because viewModelScope
+        // is already cancelled by the time onCleared runs.
+        val appContext = AntigravityApp.instance
+        val activeId = activeConversationId.value
+        val liveSnapshot = conversationLiveMessages.toMap()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val historyIds = ConversationPersistence.loadConversationHistory(appContext).map { it.id }.toSet()
+                val convIds = (liveSnapshot.keys + listOfNotNull(activeId)).distinct()
+                for (convId in convIds) {
+                    // Never resurrect a conversation that no longer exists
+                    // in history (deleted while its live entry survived).
+                    // When history itself is empty the live entries are the
+                    // only copy, so they are saved as-is.
+                    if (historyIds.isNotEmpty() && convId !in historyIds) continue
+                    var messages = liveSnapshot[convId]
+                    if (messages == null && convId == activeId) {
+                        messages = mutableChatMessages.value
+                    }
+                    if (!messages.isNullOrEmpty()) {
+                        ConversationPersistence.saveMessagesForConversation(appContext, convId, messages)
+                    }
                 }
-                if (!messages.isNullOrEmpty()) {
-                    ConversationPersistence.saveMessagesForConversation(appContext, convId, messages)
-                }
-            }
-        } catch (e: Exception) {}
+            } catch (e: Exception) {}
+        }
     }
 
     fun startNewConversation(context: Context? = null, projectPath: String? = workspacePath.value) {
         activeConversationId.value?.let { prevId ->
             if (mutableChatMessages.value.isNotEmpty()) {
-                conversationLiveMessages[prevId] = mutableChatMessages.value
+                rememberLiveMessages(prevId, mutableChatMessages.value)
             }
         }
         conversationManagerDelegate.startNewConversation(
@@ -953,7 +1027,7 @@ class AntigravityViewModel : ViewModel() {
     fun loadConversation(context: Context, summary: ConversationSummary) {
         activeConversationId.value?.let { prevId ->
             if (mutableChatMessages.value.isNotEmpty()) {
-                conversationLiveMessages[prevId] = mutableChatMessages.value
+                rememberLiveMessages(prevId, mutableChatMessages.value)
             }
         }
         conversationManagerDelegate.loadConversation(
@@ -965,7 +1039,7 @@ class AntigravityViewModel : ViewModel() {
             onMessagesLoaded = { diskMessages ->
                 val live = conversationLiveMessages[summary.id]
                 val resolved = if (live != null && executingConversations[summary.id] == true) live else diskMessages
-                conversationLiveMessages[summary.id] = resolved
+                rememberLiveMessages(summary.id, resolved)
                 mutableChatMessages.value = resolved
                 mutableIsExecuting.value = executingConversations[summary.id] == true
                 mutableActiveWorkingStatus.value = if (mutableIsExecuting.value) context.getString(R.string.chat_status_working) else null
@@ -991,6 +1065,7 @@ class AntigravityViewModel : ViewModel() {
     fun togglePinConversation(summaryId: String? = null, context: Context? = null): Boolean =
         conversationManagerDelegate.togglePinConversation(summaryId, context, ::addLog)
     fun deleteConversation(id: String) {
+        cancelConversationExecution(id)
         removePersistedCliSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = null,
@@ -1004,6 +1079,7 @@ class AntigravityViewModel : ViewModel() {
         )
     }
     fun deleteConversation(context: Context, id: String) {
+        cancelConversationExecution(id)
         removePersistedCliSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = context,
@@ -1017,7 +1093,10 @@ class AntigravityViewModel : ViewModel() {
         )
     }
     fun deleteCurrentConversation(context: Context) {
-        activeConversationId.value?.let { removePersistedCliSessionMapping(it) }
+        activeConversationId.value?.let {
+            cancelConversationExecution(it)
+            removePersistedCliSessionMapping(it)
+        }
         conversationManagerDelegate.deleteCurrentConversation(
             context = context,
             onNextSummaryLoaded = { loadConversation(context, it) },
@@ -1077,14 +1156,6 @@ class AntigravityViewModel : ViewModel() {
     fun getInstalledRules(context: Context): List<Pair<String, String>> = customizationCatalogueDelegate.getInstalledRules(context)
     fun installPluginFromCatalogueAsync(context: Context, pluginId: String, onComplete: (Boolean) -> Unit) = customizationCatalogueDelegate.installPluginFromCatalogueAsync(context, pluginId, viewModelScope, ::addLog, onComplete)
     fun installSkillFromCatalogueAsync(context: Context, skillId: String, onComplete: (Boolean) -> Unit) = customizationCatalogueDelegate.installSkillFromCatalogueAsync(context, skillId, viewModelScope, ::addLog, onComplete)
-    fun installSkillFromCatalogue(context: Context, skillId: String): Boolean {
-        installSkillFromCatalogueAsync(context, skillId) {}
-        return true
-    }
-    fun installPluginFromCatalogue(context: Context, pluginId: String): Boolean {
-        installPluginFromCatalogueAsync(context, pluginId) {}
-        return true
-    }
     fun calculateTokenUsage(context: Context): TokenUsageStats = customizationCatalogueDelegate.calculateTokenUsage(context)
     private val mutableOpenTerminalRequest = MutableStateFlow<String?>(null)
     val openTerminalRequest: StateFlow<String?> = mutableOpenTerminalRequest.asStateFlow()
@@ -1296,48 +1367,53 @@ class AntigravityViewModel : ViewModel() {
         if (mutableAttachedFiles.value.size >= 5) {
             return false
         }
-        try {
-            var name = "file_${System.currentTimeMillis()}"
-            var size = 0L
-            val cursor = context.contentResolver.query(uri, null, null, null, null)
-            cursor?.use {
-                if (it.moveToFirst()) {
-                    val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIndex != -1) name = it.getString(nameIndex)
-                    if (sizeIndex != -1) size = it.getLong(sizeIndex)
+        // The resolver query + file copy run on Dispatchers.IO: the picker
+        // callback runs on the main thread and the copied file can be
+        // arbitrarily large. The attachment appears in the list once the
+        // copy finishes; `true` here means "accepted for copying".
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                var name = "file_${System.currentTimeMillis()}"
+                var size = 0L
+                val cursor = context.contentResolver.query(uri, null, null, null, null)
+                cursor?.use {
+                    if (it.moveToFirst()) {
+                        val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIndex != -1) name = it.getString(nameIndex)
+                        if (sizeIndex != -1) size = it.getLong(sizeIndex)
+                    }
                 }
+                val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+
+                val uploadsDir = File(context.filesDir, "uploads").apply { mkdirs() }
+                uploadsDir.setReadable(true, false)
+                uploadsDir.setExecutable(true, false)
+                try { android.system.Os.chmod(uploadsDir.absolutePath, 493) } catch (e: Exception) {}
+
+                val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val targetFile = File(uploadsDir, "${System.currentTimeMillis()}_$safeName")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    targetFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                targetFile.setReadable(true, false)
+                try { android.system.Os.chmod(targetFile.absolutePath, 420) } catch (e: Exception) {}
+
+                val file = AttachedFile(
+                    id = UUID.randomUUID().toString(),
+                    uri = uri,
+                    name = name,
+                    sizeBytes = if (size > 0L) size else targetFile.length(),
+                    mimeType = mimeType,
+                    localPath = targetFile.absolutePath
+                )
+                mutableAttachedFiles.update { if (it.size < 5) it + file else it }
+                addLog("Chat", "Attached file: $name (${file.formattedSize})")
+            } catch (e: Exception) {
+                addLog("Chat", "Error attaching file: ${e.message}", isError = true)
             }
-            val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
-
-            val uploadsDir = File(context.filesDir, "uploads").apply { mkdirs() }
-            uploadsDir.setReadable(true, false)
-            uploadsDir.setExecutable(true, false)
-            try { android.system.Os.chmod(uploadsDir.absolutePath, 493) } catch (e: Exception) {}
-
-            val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val targetFile = File(uploadsDir, "${System.currentTimeMillis()}_$safeName")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                targetFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            targetFile.setReadable(true, false)
-            try { android.system.Os.chmod(targetFile.absolutePath, 420) } catch (e: Exception) {}
-
-            val file = AttachedFile(
-                id = UUID.randomUUID().toString(),
-                uri = uri,
-                name = name,
-                sizeBytes = if (size > 0L) size else targetFile.length(),
-                mimeType = mimeType,
-                localPath = targetFile.absolutePath
-            )
-            mutableAttachedFiles.update { if (it.size < 5) it + file else it }
-            addLog("Chat", "Attached file: $name (${file.formattedSize})")
-            return true
-        } catch (e: Exception) {
-            addLog("Chat", "Error attaching file: ${e.message}", isError = true)
-            return false
         }
+        return true
     }
 
     fun removeAttachment(file: AttachedFile) {
@@ -1360,13 +1436,36 @@ class AntigravityViewModel : ViewModel() {
         mutableShowModelSelector.value = false
     }
 
-    fun queueMessage(content: String, attachments: List<AttachedFile> = emptyList()) {
-        if (content.isBlank() && attachments.isEmpty()) return
+    fun queueMessage(content: String, attachments: List<AttachedFile> = emptyList()): Boolean {
+        if (content.isBlank() && attachments.isEmpty()) return false
+        val originId = activeConversationId.value
+        if (mutableQueuedMessages.value.size >= MAX_QUEUED_MESSAGES) {
+            // Bounded queue: drop the oldest item and say so in the log
+            // instead of growing without limit. The queue is intentionally
+            // not persisted: queued attachments reference temporary upload
+            // files that may not survive a process death.
+            val oldest = mutableQueuedMessages.value.firstOrNull()
+            if (oldest != null) {
+                removeQueuedMessage(oldest.id)
+                addLog("Chat", "Queued message dropped: queue is full (max $MAX_QUEUED_MESSAGES)")
+            }
+        }
         val item = QueuedMessage(
             content = content.trim(),
             attachments = attachments
         )
         mutableQueuedMessages.update { it + item }
+        if (originId != null) {
+            queuedMessageConversations[item.id] = originId
+        }
+        return true
+    }
+
+    private fun dropQueuedMessagesForConversation(convId: String) {
+        val ids = queuedMessageConversations.filterValues { it == convId }.keys.toList()
+        if (ids.isEmpty()) return
+        ids.forEach { queuedMessageConversations.remove(it) }
+        mutableQueuedMessages.update { list -> list.filter { it.id !in ids } }
     }
 
     fun addRunningTask(name: String, command: String): RunningTask {
@@ -1411,29 +1510,33 @@ class AntigravityViewModel : ViewModel() {
         removeRunningSubagent(id)
     }
 
-    fun loadSubagentMessages(context: Context, convId: String?): List<ChatMessage> {
-        if (convId.isNullOrBlank()) return emptyList()
+    suspend fun loadSubagentMessages(context: Context, convId: String?): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (convId.isNullOrBlank()) return@withContext emptyList()
         val persisted = ConversationPersistence.loadMessagesForConversation(context, convId)
-        if (persisted.isNotEmpty()) return persisted
-        return TranscriptTurnParser.parseTranscriptToMessages(context, convId)
+        if (persisted.isNotEmpty()) return@withContext persisted
+        TranscriptTurnParser.parseTranscriptToMessages(context, convId)
     }
 
     fun openSubagentAsActiveConversation(context: Context, subagent: RunningSubagent) {
-        val convId = subagent.conversationId ?: subagent.id
-        val title = subagent.role.ifEmpty { subagent.typeName.ifEmpty { context.getString(R.string.subagent_default_title) } }
-        val summary = ConversationSummary(
-            id = convId,
-            title = title,
-            timestamp = System.currentTimeMillis(),
-            messageCount = 1,
-            isPinned = false,
-            projectPath = workspacePath.value
-        )
-        val history = ConversationPersistence.loadConversationHistory(context)
-        if (history.none { it.id == convId }) {
-            ConversationPersistence.saveConversationHistory(context, listOf(summary) + history)
+        // History read/write plus the conversation load below do disk I/O;
+        // the call site is a UI click handler, so move it off the main thread.
+        viewModelScope.launch(Dispatchers.IO) {
+            val convId = subagent.conversationId ?: subagent.id
+            val title = subagent.role.ifEmpty { subagent.typeName.ifEmpty { context.getString(R.string.subagent_default_title) } }
+            val summary = ConversationSummary(
+                id = convId,
+                title = title,
+                timestamp = System.currentTimeMillis(),
+                messageCount = 1,
+                isPinned = false,
+                projectPath = workspacePath.value
+            )
+            val history = ConversationPersistence.loadConversationHistory(context)
+            if (history.none { it.id == convId }) {
+                ConversationPersistence.saveConversationHistory(context, listOf(summary) + history)
+            }
+            loadConversation(context, summary)
         }
-        loadConversation(context, summary)
     }
 
     fun loadDaemonTasks(context: Context) {
@@ -1474,6 +1577,7 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun removeQueuedMessage(id: String) {
+        queuedMessageConversations.remove(id)
         mutableQueuedMessages.update { list -> list.filter { it.id != id } }
     }
 
@@ -1485,18 +1589,40 @@ class AntigravityViewModel : ViewModel() {
 
     fun processQueuedMessageNow(context: Context, id: String) {
         val item = mutableQueuedMessages.value.find { it.id == id } ?: return
+        val originId = queuedMessageConversations[item.id]
         removeQueuedMessage(id)
         if (mutableIsExecuting.value) {
             stopAiExecution()
         }
+        if (originId != null && !switchToConversation(context, originId)) return
         sendMessage(context, item.content, item.attachments)
     }
 
     fun processNextQueuedMessage(context: Context) {
         if (mutableIsExecuting.value) return
         val next = mutableQueuedMessages.value.firstOrNull() ?: return
+        val originId = queuedMessageConversations[next.id]
+        // Never start a second turn in a conversation that is already running.
+        if (originId != null && executingConversations[originId] == true) return
         removeQueuedMessage(next.id)
+        if (originId != null && !switchToConversation(context, originId)) return
         sendMessage(context, next.content, next.attachments)
+    }
+
+    /**
+     * A queued message belongs to the conversation it was queued from, not
+     * to whichever conversation is on screen when the turn ends. Switches
+     * to the origin conversation; returns false (message dropped) when the
+     * origin conversation no longer exists.
+     */
+    private fun switchToConversation(context: Context, convId: String): Boolean {
+        if (convId == activeConversationId.value) return true
+        val summary = conversationHistory.value.firstOrNull { it.id == convId } ?: run {
+            addLog("Chat", "Queued message dropped: its conversation no longer exists")
+            return false
+        }
+        loadConversation(context, summary)
+        return true
     }
 
     fun getWorkspaceFiles(query: String = ""): List<String> {
@@ -1686,6 +1812,14 @@ class AntigravityViewModel : ViewModel() {
             val convId = activeConversationId.value
             mutableChatMessages.value = emptyList()
             if (convId != null) {
+                // A real clear: stop any running turn first, then drop the
+                // live messages, the CLI session mapping, and this
+                // conversation's queued messages. Otherwise the next turn
+                // resurrects the cleared messages from the live map and the
+                // old CLI session keeps feeding them back as context.
+                cancelConversationExecution(convId)
+                removePersistedCliSessionMapping(convId)
+                dropQueuedMessagesForConversation(convId)
                 saveMessagesForConversation(context, convId, emptyList())
                 conversationManagerDelegate.updateConversationHistoryDirect { list ->
                     list.map { if (it.id == convId) it.copy(messageCount = 0) else it }
@@ -1791,13 +1925,72 @@ class AntigravityViewModel : ViewModel() {
     private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val conversationLiveMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
 
+    // Generation counter per conversation: a stale turn's finally must not
+    // clear the executing flag, process the queue, or overwrite the messages
+    // of a newer turn started after a stop (VM-V-06).
+    private val turnGenerations = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    // Live entries explicitly dropped by /clear or delete: streaming
+    // callbacks of a cancelled turn must not recreate them (VM-V-01/02/15).
+    private val droppedLiveConversationIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val liveMessagesOrder = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val stallWatchdogJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    private fun nextTurnGeneration(convId: String): Long =
+        turnGenerations.compute(convId) { _, current -> (current ?: 0L) + 1L } ?: 0L
+
+    private fun rememberLiveMessages(convId: String, messages: List<ChatMessage>) {
+        droppedLiveConversationIds.remove(convId)
+        conversationLiveMessages[convId] = messages
+        liveMessagesOrder.remove(convId)
+        liveMessagesOrder.offer(convId)
+        evictExcessLiveMessages(convId)
+    }
+
+    private fun forgetLiveMessages(convId: String) {
+        conversationLiveMessages.remove(convId)
+        liveMessagesOrder.remove(convId)
+        droppedLiveConversationIds.add(convId)
+    }
+
+    private fun evictExcessLiveMessages(exceptConvId: String? = null) {
+        while (conversationLiveMessages.size > MAX_LIVE_CONVERSATIONS) {
+            val victim = liveMessagesOrder.firstOrNull {
+                it != exceptConvId && it != activeConversationId.value && executingConversations[it] != true
+            } ?: break
+            liveMessagesOrder.remove(victim)
+            conversationLiveMessages.remove(victim)
+        }
+    }
+
+    /**
+     * Stop any running turn for [convId] and drop its live state. Used
+     * before a conversation's files are removed (delete) or its history is
+     * cleared (/clear), so the cancelled turn cannot resurrect it.
+     */
+    private fun cancelConversationExecution(convId: String) {
+        nextTurnGeneration(convId)
+        forgetLiveMessages(convId)
+        activeExecutionJobs.remove(convId)?.cancel()
+        executingConversations.remove(convId)
+        EngineExecutor.stopAgyProcess(convId)
+        if (activeConversationId.value == convId) {
+            mutableIsExecuting.value = false
+            mutableActiveWorkingStatus.value = null
+        }
+    }
+
     private fun updateConvMessages(convId: String, transform: (List<ChatMessage>) -> List<ChatMessage>) {
+        if (droppedLiveConversationIds.contains(convId)) return
         val updated = conversationLiveMessages.compute(convId) { _, existing ->
             transform(existing ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList())
         } ?: return
         if (activeConversationId.value == convId) {
             mutableChatMessages.value = updated
         }
+        liveMessagesOrder.remove(convId)
+        liveMessagesOrder.offer(convId)
+        evictExcessLiveMessages(convId)
     }
 
     fun isAnyConversationExecuting(): Boolean =
@@ -1807,6 +2000,7 @@ class AntigravityViewModel : ViewModel() {
         val targetConvId = activeConversationId.value
         addLog("Chat", "AI generation stopped by user (conv=${targetConvId ?: "all"})")
         if (targetConvId != null) {
+            nextTurnGeneration(targetConvId)
             activeExecutionJobs.remove(targetConvId)?.cancel()
             executingConversations.remove(targetConvId)
             EngineExecutor.stopAgyProcess(targetConvId)
@@ -1822,6 +2016,7 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
         } else {
+            activeExecutionJobs.keys.toList().forEach { nextTurnGeneration(it) }
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
@@ -1851,8 +2046,20 @@ class AntigravityViewModel : ViewModel() {
         mutablePendingInputText.value = promptText
 
         val current = mutableChatMessages.value.toMutableList()
+        // Files this turn actually changed (recorded on the turn's assistant
+        // message at the end of the turn). Undo is scoped to exactly those
+        // files: it must never run `git restore .` over the whole workspace
+        // and throw away unrelated uncommitted work. No confirmation dialog
+        // is added here — that needs a UI change; the blast radius is now
+        // limited to the turn's own files.
+        val turnFiles = mutableListOf<ChangedFileDetail>()
         val userIdx = current.indexOfFirst { it.id == userMessage.id }
         if (userIdx != -1) {
+            var scanIdx = userIdx + 1
+            while (scanIdx < current.size && current[scanIdx].role != MessageRole.USER) {
+                current[scanIdx].fileChanges?.files?.let { turnFiles.addAll(it) }
+                scanIdx++
+            }
             var endIdx = userIdx + 1
             while (endIdx < current.size && current[endIdx].role != MessageRole.USER) {
                 endIdx++
@@ -1861,22 +2068,47 @@ class AntigravityViewModel : ViewModel() {
             mutableChatMessages.value = current
             val activeId = activeConversationId.value
             if (activeId != null) {
+                rememberLiveMessages(activeId, current)
+                conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                    list.map { if (it.id == activeId) it.copy(messageCount = current.size) else it }
+                }
+                saveConversationHistory(context)
                 saveMessagesForConversation(context, activeId, current)
             }
         }
 
+        val distinctFiles = turnFiles.distinctBy { it.relativePath }
+        if (distinctFiles.isEmpty()) {
+            Toast.makeText(context, context.getString(R.string.chat_toast_prompt_undone), Toast.LENGTH_SHORT).show()
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val root = File(workspacePath.value)
             if (root.exists() && File(root, ".git").exists()) {
+                val quoted = distinctFiles.joinToString(" ") { shellQuotePath(it.relativePath) }
                 EngineExecutor.executeCommand(
                     context,
-                    "cd '${root.absolutePath}' && (git restore --staged . 2>/dev/null || true) && (git restore . 2>/dev/null || git checkout -- . 2>/dev/null || true)"
+                    "cd '${root.absolutePath}' && (git restore --staged -- $quoted 2>/dev/null || true) && (git restore -- $quoted 2>/dev/null || true)"
                 ) { _, _ -> }
             }
             withContext(Dispatchers.Main) {
                 Toast.makeText(context, context.getString(R.string.chat_toast_prompt_undone), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun shellQuotePath(path: String): String =
+        "'" + path.replace("'", "'\\''") + "'"
+
+    /**
+     * Porcelain path for one `git status --porcelain` line: rename entries
+     * are "old -> new" (the new path is the file), and paths with special
+     * characters come back quoted.
+     */
+    private fun parsePorcelainPath(raw: String): String {
+        val unquoted = raw.trim().trim('"', '\'')
+        val arrowIdx = unquoted.indexOf(" -> ")
+        return if (arrowIdx >= 0) unquoted.substring(arrowIdx + 4).trim() else unquoted
     }
 
     private fun executeAiTurn(
@@ -1887,8 +2119,9 @@ class AntigravityViewModel : ViewModel() {
         autoTitleSeed: String? = null
     ) {
         activeExecutionJobs.remove(convId)?.cancel()
+        val generation = nextTurnGeneration(convId)
         if (activeConversationId.value == convId) {
-            conversationLiveMessages[convId] = mutableChatMessages.value
+            rememberLiveMessages(convId, mutableChatMessages.value)
         }
         val notification = ForegroundNotification.beginExecution(
             context.getString(R.string.notification_agent_working)
@@ -1901,6 +2134,12 @@ class AntigravityViewModel : ViewModel() {
                 mutableActiveWorkingStatus.value = context.getString(R.string.chat_status_working)
             }
             val turnStartTime = System.currentTimeMillis()
+            // Clock fed by every engine output line; the watchdog below fires
+            // when the engine goes silent for too long.
+            val turnOutputClock = AtomicLong(System.currentTimeMillis())
+            // Set once the engine calls have all returned and finalization
+            // begins, so the watchdog cannot fire in that narrow window.
+            val turnFinished = AtomicBoolean(false)
 
             val assistantMsgId = UUID.randomUUID().toString()
             val initialAssistantMsg = ChatMessage(
@@ -1911,6 +2150,37 @@ class AntigravityViewModel : ViewModel() {
                 thinking = null
             )
             updateConvMessages(convId) { it + initialAssistantMsg }
+
+            val watchdogJob = viewModelScope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(STALL_WATCHDOG_CHECK_MS)
+                    val idleMs = System.currentTimeMillis() - turnOutputClock.get()
+                    if (idleMs > STALL_WATCHDOG_TIMEOUT_MS && !turnFinished.get() && executingConversations[convId] == true) {
+                        addLog("Agent", "Turn stalled: no engine output for ${idleMs / 1000}s; cancelling turn")
+                        EngineExecutor.stopAgyProcess(convId)
+                        updateConvMessages(convId) { list ->
+                            list.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(
+                                        status = MessageStatus.ERROR,
+                                        content = if (msg.content.isBlank()) context.getString(R.string.chat_execution_error, "engine produced no output for 5 minutes") else msg.content,
+                                        thinking = null
+                                    )
+                                } else msg
+                            }
+                        }
+                        conversationLiveMessages[convId]?.let { stalled ->
+                            if (stalled.isNotEmpty()) saveMessagesForConversation(context, convId, stalled)
+                        }
+                        // Bumps the generation, so the cancelled turn's
+                        // finally cannot undo this ERROR state or start the
+                        // next queued message on a stalled engine.
+                        cancelConversationExecution(convId)
+                        break
+                    }
+                }
+            }
+            stallWatchdogJobs[convId] = watchdogJob
 
             val currentWorkspace = workspacePath.value
             val wsDir = if (!currentWorkspace.isNullOrBlank()) File(currentWorkspace) else null
@@ -1933,6 +2203,7 @@ class AntigravityViewModel : ViewModel() {
 
                     val outputSb = StringBuilder()
                     val exitCode = EngineExecutor.executeCommand(context, cmd, workingDir = validWsDir) { line, exitCode ->
+                        turnOutputClock.set(System.currentTimeMillis())
                         outputSb.append(line).append("\n")
                         updateConvMessages(convId) { list ->
                             list.map { msg ->
@@ -2103,6 +2374,7 @@ class AntigravityViewModel : ViewModel() {
                         }
 
                         val onAgyLine: (String, Boolean) -> Unit = { line, _ ->
+                        turnOutputClock.set(System.currentTimeMillis())
                         val trimmed = line.trim()
                         val match = authUrlRegex.find(trimmed)
                         if (match != null) {
@@ -2610,6 +2882,7 @@ class AntigravityViewModel : ViewModel() {
                         }
                     }
 
+                    turnFinished.set(true)
                     authDelegate.setPendingAuthUrl(null)
 
                     if (exitCode == 0) {
@@ -2624,7 +2897,7 @@ class AntigravityViewModel : ViewModel() {
                     val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
                     val turnChanges = computeTurnFileChanges(context, workspacePath.value)
 
-                    val currentSteps = mutableChatMessages.value.find { it.id == assistantMsgId }?.steps.orEmpty()
+                    val currentSteps = conversationLiveMessages[convId]?.find { it.id == assistantMsgId }?.steps.orEmpty()
                     val finalParsed = parseTranscriptTurn(context, activeCliConvId)
                     val finalThinking = finalParsed.thinking
                         ?: currentSteps.find { it.kind == AgentStepKind.THOUGHT }?.detail
@@ -2771,28 +3044,36 @@ class AntigravityViewModel : ViewModel() {
                     }
                 }
             } finally {
+                stallWatchdogJobs.remove(convId)?.cancel()
                 ForegroundNotification.endExecution(notification)
                 executionWakeLock.release()
-                executingConversations.remove(convId)
-                activeExecutionJobs.remove(convId)
-                if (activeConversationId.value == convId) {
-                    mutableIsExecuting.value = false
-                    mutableActiveWorkingStatus.value = null
-                    mutableRunningTasks.value = emptyList()
-                    mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
+                if (turnGenerations[convId] != generation) {
+                    // Superseded (stopped, stalled, or replaced by a newer
+                    // turn): this finally must not clear the new turn's
+                    // executing flag, process the queue, or overwrite its
+                    // messages with this turn's snapshot.
                 } else {
-                    mutableIsExecuting.value = executingConversations[activeConversationId.value] == true
-                }
-                val currentList = conversationLiveMessages[convId] ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList()
-                if (currentList.isNotEmpty()) {
-                    conversationManagerDelegate.updateConversationHistoryDirect { list ->
-                        list.map { if (it.id == convId) it.copy(messageCount = currentList.size, timestamp = System.currentTimeMillis()) else it }
+                    executingConversations.remove(convId)
+                    activeExecutionJobs.remove(convId)
+                    if (activeConversationId.value == convId) {
+                        mutableIsExecuting.value = false
+                        mutableActiveWorkingStatus.value = null
+                        mutableRunningTasks.value = emptyList()
+                        mutableRunningSubagents.update { list -> list.map { it.copy(isRunning = false) } }
+                    } else {
+                        mutableIsExecuting.value = executingConversations[activeConversationId.value] == true
                     }
-                    saveConversationHistory(context)
-                    saveMessagesForConversation(context, convId, currentList)
+                    val currentList = conversationLiveMessages[convId] ?: if (activeConversationId.value == convId) mutableChatMessages.value else emptyList()
+                    if (currentList.isNotEmpty()) {
+                        conversationManagerDelegate.updateConversationHistoryDirect { list ->
+                            list.map { if (it.id == convId) it.copy(messageCount = currentList.size, timestamp = System.currentTimeMillis()) else it }
+                        }
+                        saveConversationHistory(context)
+                        saveMessagesForConversation(context, convId, currentList)
+                    }
+                    processNextQueuedMessage(context)
+                    refreshUserQuota(context)
                 }
-                processNextQueuedMessage(context)
-                refreshUserQuota(context)
             }
         }
         activeExecutionJobs[convId] = job
@@ -2847,7 +3128,7 @@ class AntigravityViewModel : ViewModel() {
                 val trimmed = line.trim()
                 if (trimmed.length >= 3) {
                     val st = trimmed.substring(0, 2).trim()
-                    val path = trimmed.substring(2).trim().trim('"', '\'')
+                    val path = parsePorcelainPath(trimmed.substring(2).trim())
                     val statusDesc = when {
                         st.contains("D") -> "D"
                         st.contains("A") || st.contains("?") -> "A"

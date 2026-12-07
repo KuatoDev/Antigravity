@@ -18,6 +18,7 @@ class AntigravityApp : Application() {
 
     companion object {
         private const val TAG = "AntigravityApp"
+        private const val MAX_CRASH_LOGS = 5
         lateinit var instance: AntigravityApp
             private set
     }
@@ -63,7 +64,17 @@ class AntigravityApp : Application() {
             Log.e(TAG, "Antigravity force closed on thread: ${thread.name}", exception)
 
             try {
+                // Rotate: keep a timestamped copy of every crash (capped), so
+                // a crash burst no longer erases the previous crash's trace.
+                // crash.log is still written as the latest crash for any
+                // existing reader of that path.
+                val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.getDefault()).format(Date())
+                File(filesDir, "crash-$timestamp.log").writeText(crashDetails)
                 File(filesDir, "crash.log").writeText(crashDetails)
+                val oldCrashes = filesDir.listFiles { file ->
+                    file.isFile && file.name.startsWith("crash-") && file.name.endsWith(".log")
+                }?.sortedByDescending { it.name }?.drop(MAX_CRASH_LOGS)
+                oldCrashes?.forEach { old -> runCatching { old.delete() } }
             } catch (e: Exception) {}
 
             try {

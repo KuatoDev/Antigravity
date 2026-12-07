@@ -73,9 +73,12 @@ class CustomizationCatalogueDelegate {
     fun getGeminiConfigDir(context: Context): File {
         val directConfig = File(context.filesDir, ".gemini/config").apply { mkdirs() }
         File(context.filesDir, "home/.gemini/config").apply { mkdirs() }
-        try {
-            syncConfigBidirectional(context)
-        } catch (_: Exception) {}
+        // No sync here on purpose: this is a getter called from every read
+        // path (installed skills/plugins/rules, token usage), and the old
+        // bidirectional copy resurrected files deleted from one side only
+        // while doing a full recursive copy on every call. Install and
+        // uninstall flows sync explicitly after they change something, and
+        // readers check both directories, so nothing depends on this sync.
         return directConfig
     }
 
@@ -608,28 +611,18 @@ class CustomizationCatalogueDelegate {
                                 onLog("Plugin", line, isErr)
                             }
                             if (cloneExit != 0 || !File(pluginDir, "rules/AGENTS.md").exists()) {
-                                rulesDir.mkdirs()
-                                File(pluginDir, "plugin.json").writeText("{\n  \"name\": \"antislop\"\n}\n")
-                                File(rulesDir, "AGENTS.md").writeText(
-                                    """
-                                    <EXTREMELY_IMPORTANT>
-                                    You use antislop (Anti Slop: Rules for AI Coding Agents). It is a filter, not a style guide: it stops generic AI slop in generated UI, copy, and code, without prescribing aesthetics.
-
-                                    For UI, copy, people, mobile layout, or code comments work, load the matching antislop skill before starting. Each skill is a folder in this plugin's skills/ directory (read its SKILL.md):
-                                    - Core filter, always on: skills/antislop/SKILL.md
-                                    - UI / visual: skills/antislop-ui/SKILL.md
-                                    - Copy & text: skills/antislop-copywriting/SKILL.md
-                                    - People: skills/antislop-human/SKILL.md
-                                    - Mobile / responsive: skills/antislop-layoutmobile/SKILL.md
-                                    - Code comments: skills/antislop-code/SKILL.md
-                                    Before starting, follow the core's "Two Usage Modes" section: explicit session instruction first, then global preference, then ask. For a resolved mode, announce `antislop active: <mode> (session override).` or `antislop active: <mode> (global preference).` once, using the actual mode and source. Ask only when no mode is resolved.
-                                    </EXTREMELY_IMPORTANT>
-                                    """.trimIndent()
-                                )
+                                // Clone failed: report failure instead of writing
+                                // a placeholder plugin.json/AGENTS.md and
+                                // calling the install a success. A partial
+                                // clone must not linger as a fake install.
+                                onLog("Plugin", "Failed to install antislop plugin suite: git clone failed (exit=$cloneExit)", true)
+                                try { pluginDir.deleteRecursively() } catch (_: Exception) {}
+                                false
+                            } else {
+                                onLog("Plugin", "Anti-slop plugin suite installed.", false)
+                                syncConfigToRoot(context)
+                                true
                             }
-                            onLog("Plugin", "Anti-slop plugin suite installed.", false)
-                            syncConfigToRoot(context)
-                            true
                         }
                         else -> {
                             onLog("Plugin", "Configuring plugin '$pluginId'...", false)

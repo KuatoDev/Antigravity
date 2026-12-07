@@ -361,7 +361,10 @@ class SettingsPreferencesDelegate {
             "auto", "permissive" -> "Auto"
             "default", "standard" -> "Default"
             "request review", "request_review" -> "Request Review"
-            else -> preset
+            else -> {
+                onLog("General", "Unknown security preset \"$preset\"; falling back to Default (ask before executing)")
+                "Default"
+            }
         }
         mutableSecurityPreset.value = normalizedPreset
         val prefs = context.getSharedPreferences(AntigravityViewModel.PREFS_NAME, Context.MODE_PRIVATE)
@@ -373,13 +376,15 @@ class SettingsPreferencesDelegate {
             "Auto" -> "CASCADE_COMMANDS_AUTO_EXECUTION_ALLOW"
             "Default" -> "CASCADE_COMMANDS_AUTO_EXECUTION_ASK"
             "Request Review" -> "CASCADE_COMMANDS_AUTO_EXECUTION_NEVER"
-            else -> "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
+            // Fail closed: an unknown preset must never become the most permissive mode.
+            else -> "CASCADE_COMMANDS_AUTO_EXECUTION_ASK"
         }
         val planReview = when (normalizedPreset) {
             "Turbo", "Auto" -> "Always Proceed"
             "Default" -> "Ask for Sensitive"
             "Request Review" -> "Always Ask"
-            else -> "Always Proceed"
+            // Fail closed, matching the auto-execution policy above.
+            else -> "Always Ask"
         }
         val enableSandbox = normalizedPreset == "Default" || normalizedPreset == "Request Review"
         val skipPerms = normalizedPreset == "Turbo"

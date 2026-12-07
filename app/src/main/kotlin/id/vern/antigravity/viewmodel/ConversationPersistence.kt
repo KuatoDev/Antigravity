@@ -13,13 +13,32 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object ConversationPersistence {
     private const val PREFS_NAME = "antigravity_prefs"
     private const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
+    private const val KEY_CONVERSATION_HISTORY_BAK = "ag_conversation_history_bak"
     private const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
 
+    // One lock per conversation: concurrent saves (progressive snapshot,
+    // turn-final save, /clear, onCleared) used to race on one shared .tmp
+    // file and let an older snapshot overwrite a newer one.
+    private val writeLocks = ConcurrentHashMap<String, Any>()
+    // Conversations whose last load failed: an empty save must not overwrite
+    // their still-intact file with an empty list.
+    private val failedMessageLoads = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var historyLoadFailed = false
+
     fun saveConversationHistory(context: Context, history: List<ConversationSummary>) {
+        // A non-empty history proves the in-memory state is authoritative
+        // again (e.g. the user created a conversation after a failed load).
+        if (history.isNotEmpty()) historyLoadFailed = false
+        if (historyLoadFailed && history.isEmpty()) {
+            Log.w("ConversationPersistence", "Refusing to overwrite conversation history with an empty list after a failed load")
+            return
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val jsonArray = JSONArray()
         for (item in history) {
@@ -33,32 +52,58 @@ object ConversationPersistence {
             }
             jsonArray.put(obj)
         }
-        prefs.edit().putString(KEY_CONVERSATION_HISTORY, jsonArray.toString()).apply()
+        val editor = prefs.edit()
+        // Keep the previous good value so a corrupt write can be rolled back.
+        val previousHistory = prefs.getString(KEY_CONVERSATION_HISTORY, null)
+        if (previousHistory != null) editor.putString(KEY_CONVERSATION_HISTORY_BAK, previousHistory)
+        editor.putString(KEY_CONVERSATION_HISTORY, jsonArray.toString()).apply()
     }
 
     fun loadConversationHistory(context: Context): List<ConversationSummary> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val jsonStr = prefs.getString(KEY_CONVERSATION_HISTORY, null)
-        val list = mutableListOf<ConversationSummary>()
-        if (!jsonStr.isNullOrBlank()) {
-            try {
-                val jsonArray = JSONArray(jsonStr)
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.getJSONObject(i)
-                    list.add(
-                        ConversationSummary(
-                            id = obj.getString("id"),
-                            title = obj.getString("title"),
-                            timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-                            messageCount = obj.optInt("messageCount", 0),
-                            isPinned = obj.optBoolean("isPinned", false),
-                            projectPath = if (obj.has("projectPath")) obj.getString("projectPath") else null
-                        )
-                    )
-                }
-            } catch (e: Exception) {}
+        if (jsonStr.isNullOrBlank()) {
+            historyLoadFailed = false
+            return emptyList()
         }
-        return list
+        parseHistoryJson(jsonStr)?.let {
+            historyLoadFailed = false
+            return it
+        }
+        val backupStr = prefs.getString(KEY_CONVERSATION_HISTORY_BAK, null)
+        if (!backupStr.isNullOrBlank()) {
+            parseHistoryJson(backupStr)?.let {
+                Log.w("ConversationPersistence", "Conversation history was corrupt; restored from backup")
+                historyLoadFailed = false
+                return it
+            }
+        }
+        historyLoadFailed = true
+        Log.w("ConversationPersistence", "Failed loading conversation history; refusing to overwrite it with an empty list")
+        return emptyList()
+    }
+
+    private fun parseHistoryJson(jsonStr: String): List<ConversationSummary>? {
+        return try {
+            val list = mutableListOf<ConversationSummary>()
+            val jsonArray = JSONArray(jsonStr)
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.getJSONObject(i)
+                list.add(
+                    ConversationSummary(
+                        id = obj.getString("id"),
+                        title = obj.getString("title"),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+                        messageCount = obj.optInt("messageCount", 0),
+                        isPinned = obj.optBoolean("isPinned", false),
+                        projectPath = if (obj.has("projectPath")) obj.getString("projectPath") else null
+                    )
+                )
+            }
+            list
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun saveLastActiveConversationId(context: Context, id: String?) {
@@ -76,9 +121,20 @@ object ConversationPersistence {
     }
 
     fun saveMessagesForConversation(context: Context, conversationId: String, messages: List<ChatMessage>) {
+        val lock = writeLocks.getOrPut(conversationId) { Any() }
+        synchronized(lock) {
+            saveMessagesForConversationLocked(context, conversationId, messages)
+        }
+    }
+
+    private fun saveMessagesForConversationLocked(context: Context, conversationId: String, messages: List<ChatMessage>) {
         try {
             val convDir = File(context.filesDir, "conversations").apply { mkdirs() }
             val file = File(convDir, "$conversationId.json")
+            if (failedMessageLoads.contains(conversationId) && messages.isEmpty() && file.exists() && file.length() > 0L) {
+                Log.w("ConversationPersistence", "Refusing to overwrite messages for $conversationId with an empty list after a failed load")
+                return
+            }
             val array = JSONArray()
             for (msg in messages) {
                 val obj = JSONObject().apply {
@@ -134,7 +190,14 @@ object ConversationPersistence {
                 array.put(obj)
             }
             val payload = array.toString()
-            val tmpFile = File(convDir, "$conversationId.json.tmp")
+            // Keep a backup of the previous good file before overwriting it.
+            val backupFile = File(convDir, "$conversationId.json.bak")
+            if (file.exists()) {
+                runCatching { file.copyTo(backupFile, overwrite = true) }
+            }
+            // Unique temp name per write: concurrent writers must never share
+            // one .tmp file and interleave their contents before the rename.
+            val tmpFile = File(convDir, "$conversationId.json.${UUID.randomUUID()}.tmp")
             val renamed = try {
                 tmpFile.writeText(payload)
                 tmpFile.renameTo(file)
@@ -142,8 +205,12 @@ object ConversationPersistence {
                 false
             }
             if (!renamed) {
-                file.writeText(payload)
+                // Never fall back to a direct non-atomic write: a failed
+                // rename must leave the previous good file intact.
                 try { tmpFile.delete() } catch (e: Exception) {}
+                Log.w("ConversationPersistence", "Failed saving messages for conversation $conversationId: atomic rename failed, previous file kept")
+            } else {
+                failedMessageLoads.remove(conversationId)
             }
         } catch (e: Exception) {
             Log.w("ConversationPersistence", "Failed saving messages for conversation $conversationId: ${e.message}")
@@ -158,8 +225,34 @@ object ConversationPersistence {
                 if (transcriptMessages.isNotEmpty()) return transcriptMessages
                 return emptyList()
             }
-            val text = file.readText()
-            if (text.isBlank()) return emptyList()
+            parseMessagesText(file.readText(), conversationId)?.let { return it }
+            // Primary file is unreadable or corrupt: try the backup written
+            // before the last overwrite instead of returning an empty list
+            // that the next save would then persist.
+            val backupFile = File(File(context.filesDir, "conversations"), "$conversationId.json.bak")
+            if (backupFile.exists()) {
+                try {
+                    parseMessagesText(backupFile.readText(), conversationId)?.let {
+                        Log.w("ConversationPersistence", "Messages for $conversationId were corrupt; restored from backup")
+                        return it
+                    }
+                } catch (e: Exception) {
+                    Log.w("ConversationPersistence", "Failed reading backup messages for $conversationId: ${e.message}")
+                }
+            }
+            failedMessageLoads.add(conversationId)
+            Log.w("ConversationPersistence", "Failed loading messages for conversation $conversationId")
+            return emptyList()
+        } catch (e: Exception) {
+            Log.w("ConversationPersistence", "Failed loading messages for conversation $conversationId: ${e.message}")
+            failedMessageLoads.add(conversationId)
+            return emptyList()
+        }
+    }
+
+    private fun parseMessagesText(text: String, conversationId: String): List<ChatMessage>? {
+        if (text.isBlank()) return emptyList()
+        return try {
             val array = JSONArray(text)
             val result = mutableListOf<ChatMessage>()
             for (i in 0 until array.length()) {
@@ -232,17 +325,21 @@ object ConversationPersistence {
                     )
                 )
             }
-            return result
+            result
         } catch (e: Exception) {
-            Log.w("ConversationPersistence", "Failed loading messages for conversation $conversationId: ${e.message}")
-            return emptyList()
+            Log.w("ConversationPersistence", "Failed parsing messages for conversation $conversationId: ${e.message}")
+            null
         }
     }
 
     fun deleteConversationFile(context: Context, conversationId: String) {
         try {
-            val file = File(File(context.filesDir, "conversations"), "$conversationId.json")
+            val dir = File(context.filesDir, "conversations")
+            val file = File(dir, "$conversationId.json")
             if (file.exists()) file.delete()
+            val backupFile = File(dir, "$conversationId.json.bak")
+            if (backupFile.exists()) backupFile.delete()
+            failedMessageLoads.remove(conversationId)
         } catch (e: Exception) {}
     }
 }

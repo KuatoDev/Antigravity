@@ -19,6 +19,28 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 class AuthDelegate {
+    companion object {
+        // The only hosts a sign-in URL may point at. Anything else (other
+        // hosts, non-https schemes such as intent:// or tel:) is refused.
+        private val ALLOWED_AUTH_HOSTS = setOf("accounts.google.com", "oauth2.googleapis.com")
+    }
+
+    /**
+     * True only for https URLs on an official Google sign-in host.
+     * Used both when a URL is stored and right before it is opened, so a
+     * bad URL can neither sit in state nor be followed.
+     */
+    fun isAllowedAuthUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return try {
+            val uri = Uri.parse(url.trim())
+            uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host?.lowercase() in ALLOWED_AUTH_HOSTS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private val mutableUserEmail = MutableStateFlow<String?>(null)
     val userEmail: StateFlow<String?> = mutableUserEmail.asStateFlow()
 
@@ -52,6 +74,10 @@ class AuthDelegate {
     }
 
     fun setPendingAuthUrl(url: String?) {
+        if (url != null && !isAllowedAuthUrl(url)) {
+            android.util.Log.w("AuthDelegate", "Rejected auth URL: not an official Google sign-in URL")
+            return
+        }
         mutablePendingAuthUrl.value = url
     }
 
@@ -163,16 +189,21 @@ class AuthDelegate {
     ) {
         val pendingUrl = mutablePendingAuthUrl.value
         if (!pendingUrl.isNullOrBlank()) {
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pendingUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!isAllowedAuthUrl(pendingUrl)) {
+                onLog("Auth", "Refused to open auth URL: not an official Google sign-in URL", true)
+                mutablePendingAuthUrl.value = null
+            } else {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pendingUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                    onLog("Auth", "Opening official engine PKCE auth URL in browser...", false)
+                    mutableShowGoogleSignInDialog.value = true
+                    return
+                } catch (e: Exception) {
+                    onLog("Auth", "Failed to open auth URL: ${e.message}", true)
                 }
-                context.startActivity(intent)
-                onLog("Auth", "Opening official engine PKCE auth URL in browser...", false)
-                mutableShowGoogleSignInDialog.value = true
-                return
-            } catch (e: Exception) {
-                onLog("Auth", "Failed to open auth URL: ${e.message}", true)
             }
         }
 

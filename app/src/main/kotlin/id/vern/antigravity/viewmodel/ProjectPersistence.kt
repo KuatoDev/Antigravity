@@ -30,10 +30,11 @@ object ProjectPersistence {
             val defaultDocsPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
             for (path in savedPaths) {
                 if (path == defaultDocsPath) continue
-                val f = File(path)
-                if (f.exists() && f.isDirectory) {
-                    list.add(f)
-                }
+                // Keep entries whose folder is temporarily missing (storage not
+                // mounted yet, folder moved): dropping them here would make
+                // the next save delete them permanently. Callers can check
+                // File.exists() to show a "not found" marker.
+                list.add(File(path))
             }
         }
         return sortProjects(list, order)

@@ -44,15 +44,28 @@ class EditorSessionDelegate {
         mutableActiveTabId.value = tab.id
     }
 
-    fun closeTab(tabId: String) {
+    /**
+     * Close a tab. Returns false (and keeps the tab) when it has unsaved
+     * edits, so a dirty tab is never discarded silently. Callers that have
+     * asked the user for confirmation can pass force=true; use [isTabDirty]
+     * to decide whether confirmation is needed.
+     */
+    fun closeTab(tabId: String): Boolean = closeTab(tabId, force = false)
+
+    fun closeTab(tabId: String, force: Boolean): Boolean {
         val current = mutableOpenTabs.value
-        val tabToClose = current.find { it.id == tabId } ?: return
+        val tabToClose = current.find { it.id == tabId } ?: return false
+        if (!force && tabToClose.isDirty) return false
         val updated = current.filter { it.id != tabId }
         mutableOpenTabs.value = updated
         if (mutableActiveTabId.value == tabId) {
             mutableActiveTabId.value = updated.lastOrNull()?.id
         }
+        return true
     }
+
+    fun isTabDirty(tabId: String): Boolean =
+        mutableOpenTabs.value.find { it.id == tabId }?.isDirty == true
 
     fun selectTab(tabId: String) {
         if (mutableOpenTabs.value.any { it.id == tabId }) {

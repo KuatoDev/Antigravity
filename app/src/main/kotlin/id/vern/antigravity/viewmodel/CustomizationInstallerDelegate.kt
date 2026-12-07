@@ -626,13 +626,12 @@ class CustomizationInstallerDelegate {
 
         val directConfig = File(context.filesDir, ".gemini/config").apply { mkdirs() }
         val gitEnvSetup = CustomizationTracker.prepareGitEnv(context)
-        val staging = cachedInspectedRepoDir
-        val needClone = (staging == null || !staging.exists() || staging.listFiles()?.isEmpty() == true)
-        val tmpCloneDir = if (needClone) {
-            File(context.cacheDir, "repo-batch-clone-${cleanUrl.hashCode().toString().replace("-", "n")}").absolutePath
-        } else {
-            staging!!.absolutePath
-        }
+        // Capture the staging dir once: clearRepoInspection() may delete it
+        // concurrently, so the field must never be dereferenced again below.
+        val stagingDir = cachedInspectedRepoDir?.takeIf { it.exists() && it.listFiles()?.isNotEmpty() == true }
+        val needClone = stagingDir == null
+        val tmpCloneDir = stagingDir?.absolutePath
+            ?: File(context.cacheDir, "repo-batch-clone-${cleanUrl.hashCode().toString().replace("-", "n")}").absolutePath
 
         val cmd = buildString {
             append(gitEnvSetup)
@@ -652,6 +651,9 @@ class CustomizationInstallerDelegate {
                 append("if [ -d '$target/scripts' ]; then chmod +x '$target'/scripts/* 2>/dev/null || true; fi && ")
                 append("cp -r '$target'/* '$homeTarget/' 2>/dev/null && ")
             }
+            // Verify every skill actually landed before reporting success:
+            // a skipped `cp` (missing source dir) must not echo success.
+            append("for s in ${selectedSkills.map { it.id }.joinToString(" ")}; do [ -n \"$(ls -A \"$directConfig/skills/${'$'}s\" 2>/dev/null)\" ] || exit 1; done && ")
             if (needClone) {
                 append("rm -rf '$tmpCloneDir' && ")
             }

@@ -47,10 +47,19 @@ object CoreUpdateDelegate {
         info: UpdateChecker.UpdateInfo,
         onProgress: (AppUpdateState) -> Unit
     ) {
-        val checker = UpdateChecker(context)
-        val downloadId = checker.startDownload(info)
-        checker.trackDownloadProgress(downloadId) { state ->
-            onProgress(state)
+        try {
+            val checker = UpdateChecker(context)
+            val downloadId = checker.startDownload(info)
+            checker.trackDownloadProgress(downloadId) { state ->
+                onProgress(state)
+            }
+        } catch (e: Exception) {
+            // Same contract as checkForOtaUpdates: never crash the app from an
+            // uncaught exception in the update checker. Idle clears the
+            // "Downloading" state, matching trackDownloadProgress's own
+            // failure path.
+            Log.w("CoreUpdateDelegate", "Failed starting OTA download: ${e.message}")
+            onProgress(AppUpdateState.Idle)
         }
     }
 

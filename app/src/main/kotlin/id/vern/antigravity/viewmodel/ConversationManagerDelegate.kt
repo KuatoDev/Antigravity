@@ -272,15 +272,12 @@ class ConversationManagerDelegate {
         if (currentId != null) {
             deleteConversation(context, currentId, onNextSummaryLoaded, onCleared, onLog)
         } else {
-            val currentTitle = mutableConversationTitle.value
-            val match = mutableConversationHistory.value.firstOrNull { it.title == currentTitle }
-            if (match != null) {
-                deleteConversation(context, match.id, onNextSummaryLoaded, onCleared, onLog)
-            } else {
-                onCleared?.invoke()
-                mutableConversationTitle.value = defaultConversationTitle(context)
-                mutableIsConversationPinned.value = false
-            }
+            // No active id: never guess by title. Titles are not unique
+            // ("New Conversation" repeats), so a title match could delete
+            // the wrong conversation. Just clear the editor state.
+            onCleared?.invoke()
+            mutableConversationTitle.value = defaultConversationTitle(context)
+            mutableIsConversationPinned.value = false
         }
     }
 
