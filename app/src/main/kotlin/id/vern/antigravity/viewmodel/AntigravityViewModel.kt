@@ -543,8 +543,14 @@ class AntigravityViewModel : ViewModel() {
     }
 
     private fun reconcileSelectionWithCatalog(prefs: android.content.SharedPreferences, catalog: List<CliModel>) {
+        var currentId = selectedModelCliId.value
+        if (currentId != null && !AgyModelsService.isRealAiModel(currentId)) {
+            settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
+            prefs.edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
+            addLog("Model", "Cleared invalid stored model id: $currentId")
+            currentId = null
+        }
         if (catalog.isEmpty()) return
-        val currentId = selectedModelCliId.value
         if (currentId != null && catalog.any { it.cliId == currentId }) return
         val currentName = selectedModel.value
         val family = catalog.filter { it.displayName == currentName }
@@ -1993,6 +1999,10 @@ class AntigravityViewModel : ViewModel() {
 
                     val rawCliId = selectedModelCliId.value?.trim().orEmpty()
                     val cliId = AgyModelsService.cleanModelId(rawCliId)
+                        .takeIf { it.isBlank() || AgyModelsService.isRealAiModel(it) }.orEmpty()
+                    if (rawCliId.isNotBlank() && cliId.isBlank()) {
+                        addLog("Model", "Dropped invalid stored model id: $rawCliId; sending with CLI default")
+                    }
                     val priorCliSession = convIdToCliSessionId[convId]
 
                     addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${cliId.ifEmpty { "default" }}'")

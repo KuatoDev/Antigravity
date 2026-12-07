@@ -48,6 +48,11 @@ object CliSettingsService {
             } else {
                 root.put("modelProvider", "")
             }
+            val pinnedModel = root.optString("model").trim()
+            if (pinnedModel.isNotEmpty() && !AgyModelsService.isRealAiModel(pinnedModel)) {
+                root.remove("model")
+                syncPrefs(context).edit().remove(KEY_SYNCED_MODEL).apply()
+            }
             if (!AuthModeStore.isGeminiKeyMode(context)) {
                 val syncedModel = syncPrefs(context).getString(KEY_SYNCED_MODEL, null)
                 if (!syncedModel.isNullOrEmpty() && root.optString("model") == syncedModel) {
@@ -71,6 +76,7 @@ object CliSettingsService {
             )
             val selectedCliId = appPrefs.getString(AntigravityViewModel.KEY_SELECTED_MODEL_CLI_ID, null)
                 ?.trim().orEmpty()
+                .takeIf { it.isNotEmpty() && AgyModelsService.isRealAiModel(it) }.orEmpty()
             if (selectedCliId.isEmpty()) {
                 val file = settingsFile(context)
                 val root = readSettings(file)
