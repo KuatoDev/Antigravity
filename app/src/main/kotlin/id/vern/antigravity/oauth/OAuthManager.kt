@@ -637,13 +637,23 @@ migrations:  {
     @Volatile
     private var currentCodeVerifier: String? = null
 
-    fun generatePkceAuthUrl(): Pair<String, String> {
+    /** Random `state` expected on the loopback callback of the active login attempt. */
+    @Volatile
+    private var expectedCallbackState: String? = null
+
+    /** Generates a PKCE (RFC 7636, S256) verifier/challenge pair. */
+    private fun generatePkceChallenge(): Pair<String, String> {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         val verifier = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP).trim()
         val md = MessageDigest.getInstance("SHA-256")
         val digest = md.digest(verifier.toByteArray(Charsets.US_ASCII))
         val challenge = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP).trim()
+        return Pair(verifier, challenge)
+    }
+
+    fun generatePkceAuthUrl(): Pair<String, String> {
+        val (verifier, challenge) = generatePkceChallenge()
 
         val encodedClientId = URLEncoder.encode(CLIENT_ID, "UTF-8")
         val encodedScopes = URLEncoder.encode(SCOPES, "UTF-8")
@@ -660,6 +670,37 @@ migrations:  {
                 "&scope=$encodedScopes"
 
         currentCodeVerifier = verifier
+        return Pair(url, verifier)
+    }
+
+    /**
+     * Authorization URL for the loopback callback flow used by [startBrowserAuth].
+     * Includes a PKCE S256 challenge and a random `state` parameter. The
+     * returned verifier must be sent when exchanging the code, and the state
+     * is validated by the callback handler before any exchange happens.
+     * Returns the URL and the PKCE code verifier.
+     */
+    private fun buildLoopbackAuthUrl(redirectUri: String): Pair<String, String> {
+        val (verifier, challenge) = generatePkceChallenge()
+        val stateBytes = ByteArray(16)
+        SecureRandom().nextBytes(stateBytes)
+        val state = Base64.encodeToString(stateBytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP).trim()
+        expectedCallbackState = state
+
+        val encodedClientId = URLEncoder.encode(CLIENT_ID, "UTF-8")
+        val encodedScopes = URLEncoder.encode(SCOPES, "UTF-8")
+        val encodedRedirect = URLEncoder.encode(redirectUri, "UTF-8")
+
+        val url = "https://accounts.google.com/o/oauth2/v2/auth" +
+                "?client_id=$encodedClientId" +
+                "&redirect_uri=$encodedRedirect" +
+                "&response_type=code" +
+                "&scope=$encodedScopes" +
+                "&access_type=offline" +
+                "&prompt=consent" +
+                "&code_challenge=$challenge" +
+                "&code_challenge_method=S256" +
+                "&state=$state"
         return Pair(url, verifier)
     }
 
@@ -680,20 +721,24 @@ migrations:  {
     @Volatile
     private var activeServerSocket: ServerSocket? = null
 
-    private fun extractCodeFromRequest(requestLine: String): String? {
-        if (!requestLine.contains("code=")) return null
+    private fun extractQueryParam(requestLine: String, name: String): String? {
+        if (!requestLine.contains("$name=")) return null
         return try {
             val query = requestLine.substringAfter("?").substringBefore(" ")
             val params = query.split("&").associate {
                 val p = it.split("=")
                 if (p.size == 2) p[0] to p[1] else "" to ""
             }
-            val rawCode = params["code"] ?: return null
-            java.net.URLDecoder.decode(rawCode, "UTF-8")
+            val raw = params[name] ?: return null
+            java.net.URLDecoder.decode(raw, "UTF-8")
         } catch (e: Exception) {
-            val after = requestLine.substringAfter("code=").substringBefore("&").substringBefore(" ")
+            val after = requestLine.substringAfter("$name=").substringBefore("&").substringBefore(" ")
             try { java.net.URLDecoder.decode(after, "UTF-8") } catch (e: Exception) { after }
         }
+    }
+
+    private fun extractCodeFromRequest(requestLine: String): String? {
+        return extractQueryParam(requestLine, "code")
     }
 
     private var cachedLogoBase64: String? = null
@@ -841,12 +886,16 @@ migrations:  {
         try {
             serverSocket = ServerSocket().apply {
                 reuseAddress = true
-                bind(java.net.InetSocketAddress("0.0.0.0", CALLBACK_PORT))
+                // Loopback only: the callback must never be reachable from
+                // other devices on the network (SEC-S-1).
+                bind(java.net.InetSocketAddress("127.0.0.1", CALLBACK_PORT))
             }
             activeServerSocket = serverSocket
 
             val redirectUri = "http://127.0.0.1:$CALLBACK_PORT/oauth/callback"
-            val authUrl = buildAuthUrl(redirectUri)
+            // PKCE + random state (SEC-S-1); the verifier is sent when the
+            // code is exchanged, the state is validated in the accept loop.
+            val (authUrl, codeVerifier) = buildLoopbackAuthUrl(redirectUri)
 
             withContext(Dispatchers.Main) {
                 try {
@@ -873,8 +922,25 @@ migrations:  {
                 val reqLine = reader.readLine() ?: ""
                 val extracted = extractCodeFromRequest(reqLine)
                 if (extracted != null) {
-                    code = extracted
-                    clientSocket = sock
+                    // Reject a code whose state does not match this login
+                    // attempt: it may be an injected code from another
+                    // device/app trying to bind this app to an attacker's
+                    // Google account (login CSRF, SEC-S-1). Keep listening
+                    // for the genuine callback instead of accepting it.
+                    val returnedState = extractQueryParam(reqLine, "state")
+                    val expectedState = expectedCallbackState
+                    if (expectedState != null && returnedState != expectedState) {
+                        Log.w(TAG, "OAuth callback state mismatch, ignoring injected code.")
+                        try {
+                            val out = OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8)
+                            out.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+                            out.flush()
+                            sock.close()
+                        } catch (e: Exception) {}
+                    } else {
+                        code = extracted
+                        clientSocket = sock
+                    }
                 } else {
                     try {
                         val out = OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8)
@@ -904,7 +970,7 @@ migrations:  {
                     context = context,
                     code = code,
                     redirectUri = redirectUri,
-                    codeVerifier = null,
+                    codeVerifier = codeVerifier,
                     onSuccess = { email ->
                         userEmail = email
                     },
@@ -937,6 +1003,7 @@ migrations:  {
         } finally {
             try { serverSocket?.close() } catch (e: Exception) {}
             activeServerSocket = null
+            expectedCallbackState = null
         }
     }
 

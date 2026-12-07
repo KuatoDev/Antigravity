@@ -88,6 +88,38 @@ object ExternalFileOpener {
         "zip", "rar", "7z", "apk"
     )
 
+    /**
+     * Credential/state files that must never be handed to another app through
+     * the FileProvider (SEC-S-2). The OAuth tokens the CLI reads live under
+     * `.gemini/`; sharing one would let an external app read (and, with a
+     * write grant, overwrite) the user's Google credentials. Checked on the
+     * canonical path so `..` segments and symlinks cannot smuggle a blocked
+     * file past the check.
+     */
+    private val BLOCKED_FILE_NAMES: Set<String> = setOf(
+        "antigravity-oauth-token",
+        "jetski-standalone-oauth-token",
+        "accounts_store.json",
+        "jetski_state.pbtxt",
+        "antigravity_state.pbtxt",
+        "installation_id"
+    )
+
+    private fun isBlockedCredentialPath(file: File): Boolean {
+        val canonical = try {
+            file.canonicalFile
+        } catch (_: Exception) {
+            file
+        }
+        if (canonical.name in BLOCKED_FILE_NAMES) return true
+        var parent = canonical.parentFile
+        while (parent != null) {
+            if (parent.name == ".gemini") return true
+            parent = parent.parentFile
+        }
+        return false
+    }
+
     fun isExternalBinaryFile(file: File): Boolean {
         val ext = file.extension.lowercase(Locale.ROOT)
         return ext in EXTERNAL_BINARY_EXTENSIONS
@@ -169,6 +201,11 @@ object ExternalFileOpener {
         } catch (_: Exception) {
             file
         }
+        // Never share a credential/state file with another app (SEC-S-2).
+        if (isBlockedCredentialPath(targetFile)) {
+            Toast.makeText(context, context.getString(R.string.file_opener_cannot_share, targetFile.name), Toast.LENGTH_SHORT).show()
+            return false
+        }
         val authority = "${context.packageName}.fileprovider"
         val contentUri = try {
             FileProvider.getUriForFile(context, authority, targetFile)
@@ -190,9 +227,10 @@ object ExternalFileOpener {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
             clipData = ClipData.newRawUri(displayName, uri)
+            // View-only: external apps get read access, never write
+            // (SEC-S-2). An editor that needs to save must use its own copy.
             addFlags(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_ACTIVITY_NEW_TASK
             )
         }
@@ -211,7 +249,6 @@ object ExternalFileOpener {
                     clipData = ClipData.newRawUri(displayName, uri)
                     addFlags(
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                             Intent.FLAG_ACTIVITY_NEW_TASK
                     )
                 }
@@ -252,6 +289,9 @@ object ExternalFileOpener {
             }
         }
         if (path.isBlank()) return null
-        return File(path)
+        val file = File(path)
+        // Refuse credential/state files at resolve time as well (SEC-S-2),
+        // so no caller can obtain one through this path.
+        return if (isBlockedCredentialPath(file)) null else file
     }
 }

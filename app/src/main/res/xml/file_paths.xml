@@ -6,8 +6,10 @@
     <files-path name="internal_uploads" path="uploads/" />
     <!-- Agent artifacts under filesDir/.gemini/antigravity-app (brain). -->
     <files-path name="internal_artifacts" path=".gemini/antigravity-app/" />
-    <!-- Agent home tree (filesDir/home), including home/.gemini/antigravity-app artifacts. -->
-    <files-path name="internal_home" path="home/" />
+    <!-- Agent artifacts under filesDir/home/.gemini/antigravity-app only.
+         The wider home/ tree is deliberately NOT exposed: it holds
+         home/.gemini/antigravity-cli, where the OAuth tokens live. -->
+    <files-path name="internal_home" path="home/.gemini/antigravity-app/" />
     <!-- Workspace files are user-selected projects anywhere on shared storage:
          WorkspaceScreen and AgentDetailsBottomSheet default to the public
          Documents directory or the external storage root, and

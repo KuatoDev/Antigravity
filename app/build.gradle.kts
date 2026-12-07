@@ -2,6 +2,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     alias(libs.plugins.android.application)
@@ -99,16 +100,56 @@ android {
         debug {
             isMinifyEnabled = false
             isShrinkResources = false
+            // Debug builds use the default debug keystore. Never sign them
+            // with the release keystore: a debug build would then overwrite
+            // the production install (UI-S2).
+        }
+    }
+
+    // UI-S2 + UI-R3: fail the release build loudly instead of silently
+    // producing an unsigned APK (keystore/passwords missing) or an APK whose
+    // OAuth login cannot work (empty client secret in CI). The check runs
+    // only when a release packaging task is in the task graph, so debug
+    // builds and other tasks are unaffected. CI always supplies the
+    // keystore, its passwords and the OAuth secret (verified 7 Des 2026:
+    // the CI artifact is signed with the KuatoDev keystore), so a normal
+    // CI build keeps passing.
+    gradle.taskGraph.whenReady {
+        if (hasTask(":app:assembleRelease") || hasTask(":app:bundleRelease")) {
             val releaseSigning = signingConfigs.getByName("release")
-            if (releaseSigning.storeFile != null && releaseSigning.storeFile!!.exists()) {
-                signingConfig = releaseSigning
+            val storeFile = releaseSigning.storeFile
+            if (storeFile == null || !storeFile.exists()) {
+                throw GradleException(
+                    "Release signing keystore not found (${storeFile?.absolutePath ?: keystorePath}). " +
+                    "Provide it via local.properties (signing.storeFile) or place the keystore in the app module."
+                )
+            }
+            if (releaseSigning.storePassword.isNullOrBlank() ||
+                releaseSigning.keyAlias.isNullOrBlank() ||
+                releaseSigning.keyPassword.isNullOrBlank()
+            ) {
+                throw GradleException(
+                    "Release signing passwords/alias are missing. Set signing.storePassword, " +
+                    "signing.keyAlias and signing.keyPassword in local.properties or via " +
+                    "SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD."
+                )
+            }
+            if (System.getenv("CI") == "true" &&
+                System.getenv("AGY_OAUTH_CLIENT_SECRET").isNullOrBlank()
+            ) {
+                throw GradleException(
+                    "AGY_OAUTH_CLIENT_SECRET is empty in CI; OAuth login would fail at runtime with a vague error."
+                )
             }
         }
     }
 
     lint {
+        // Lint runs on release builds again (UI-R4). abortOnError stays
+        // false: the codebase still has pre-existing lint findings that
+        // would fail the build; flip it to true after they are cleaned up.
         abortOnError = false
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
     }
 
     packaging {
@@ -145,5 +186,11 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.kotlinx.serialization.json)
-}
 
+    // SEC-S-3: EncryptedSharedPreferences (Android Keystore) for the Gemini
+    // API key in AuthModeStore. Not in the version catalog (gradle/
+    // libs.versions.toml is untouched by this change), hence the direct
+    // coordinate. 1.0.0 is the latest stable; it needs minSdk 23, the app
+    // targets minSdk 26.
+    implementation("androidx.security:security-crypto:1.0.0")
+}

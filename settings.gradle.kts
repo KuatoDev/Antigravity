@@ -1,48 +1,13 @@
-val isWindows = System.getProperty("os.name").lowercase().contains("win")
+// SDK location is resolved by Gradle itself from local.properties
+// (sdk.dir) or the ANDROID_HOME / ANDROID_SDK_ROOT environment variables.
+// This file intentionally never writes local.properties during
+// configuration (UI-R6): auto-writing it broke configuration cache and
+// could overwrite the user's own sdk.dir, and the old block contained a
+// hardcoded personal Windows path. If the SDK is not
+// found, Gradle reports it and the user sets sdk.dir once in
+// local.properties.
+
 val rootDirFile = rootDir
-val localPropsFile = java.io.File(rootDirFile, "local.properties")
-
-if (localPropsFile.exists()) {
-  val props = java.util.Properties().apply {
-    localPropsFile.inputStream().use { load(it) }
-  }
-  val currentSdk = props.getProperty("sdk.dir")
-
-  if (isWindows) {
-    if (currentSdk.isNullOrBlank() || !java.io.File(currentSdk).exists() || !currentSdk.contains(":")) {
-      props.setProperty("sdk.dir", "C:\\Users\\gemar\\AppData\\Local\\Android\\Sdk")
-      localPropsFile.outputStream().use { props.store(it, "Auto-configured for Windows") }
-    }
-  } else {
-    if (currentSdk.isNullOrBlank() || currentSdk.contains(":") || !java.io.File(currentSdk).exists()) {
-      val androidSdkCandidates = listOfNotNull(
-        System.getenv("ANDROID_HOME"),
-        System.getenv("ANDROID_SDK_ROOT"),
-        "/data/user/0/com.agy/files/android-sdk",
-        "/data/user/0/id.vern.antigravity/files/android-sdk",
-        "${System.getProperty("user.home")}/android-sdk",
-        "/storage/emulated/0/Android/sdk",
-        "/storage/emulated/0/android-sdk",
-        "/data/data/com.itsaky.androidide/files/usr/android-sdk",
-        "/data/data/com.termux/files/home/android-sdk",
-        "/data/data/com.termux/files/usr/lib/android-sdk"
-      )
-      val foundSdk = androidSdkCandidates.firstOrNull { java.io.File(it).exists() }
-      if (foundSdk != null) {
-        props.setProperty("sdk.dir", foundSdk)
-        localPropsFile.outputStream().use { props.store(it, "Auto-configured for Android/Termux/ACSIDE") }
-      } else {
-        props.remove("sdk.dir")
-        localPropsFile.outputStream().use { props.store(it, "Auto-cleared invalid Windows path for ACSIDE/Android environment") }
-      }
-    }
-  }
-} else if (isWindows) {
-  val props = java.util.Properties().apply {
-    setProperty("sdk.dir", "C:\\Users\\gemar\\AppData\\Local\\Android\\Sdk")
-  }
-  localPropsFile.outputStream().use { props.store(it, "Auto-generated for Windows") }
-}
 
 val agyDir = java.io.File("/data/user/0/com.agy/files")
 if (agyDir.exists()) {
@@ -102,4 +67,3 @@ dependencyResolutionManagement {
 rootProject.name = "Antigravity"
 
 include(":app")
-
