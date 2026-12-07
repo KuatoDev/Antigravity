@@ -439,7 +439,7 @@ fun MainSettingsPage(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .clickable {
-                    if (userEmail != null) {
+                    if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
                         onNavigateTo(SettingsPage.ACCOUNT)
                     } else {
                         viewModel.startGoogleSignIn(context)
@@ -1721,13 +1721,13 @@ fun ModelsAndUsageSettingsPage(
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit, userEmail) {
-        if (userEmail != null) {
+        if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
             viewModel.refreshUserQuota(context)
             viewModel.refreshCliModels(context)
         }
     }
 
-    if (userEmail == null) {
+    if (userEmail == null && !AuthModeStore.isGeminiKeyMode(context)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
