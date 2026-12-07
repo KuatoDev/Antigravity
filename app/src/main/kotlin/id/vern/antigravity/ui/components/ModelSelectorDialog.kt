@@ -74,6 +74,7 @@ import id.vern.antigravity.data.UserQuotaSummary
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.service.ModelChatVerdict
+import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 
@@ -213,7 +214,7 @@ fun ModelSelectorDialog(
     userQuotaSummary: UserQuotaSummary? = null,
     codeAssistTier: CodeAssistTier? = null,
     cliModels: List<CliModel> = emptyList(),
-    probeVerdicts: Map<String, ModelChatVerdict> = emptyMap(),
+    probeEntries: Map<String, ProbeEntry> = emptyMap(),
     modelsErrorMessage: String? = null,
     onRetryLoadModels: (() -> Unit)? = null,
     onModelSelected: (model: String, thinking: String, cliId: String?) -> Unit,
@@ -223,9 +224,12 @@ fun ModelSelectorDialog(
     var showUsageDialog by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val displayedModels = remember(cliModels, probeVerdicts) {
+    val displayedModels = remember(cliModels, probeEntries) {
         cliModels
-            .filter { probeVerdicts[it.cliId] != ModelChatVerdict.NOT_CHAT }
+            .filter { model ->
+                val probeEntry = probeEntries[model.cliId]
+                probeEntry?.verdict != ModelChatVerdict.NOT_CHAT && probeEntry?.httpCode != 429
+            }
             .toDisplayAiModels()
     }
 

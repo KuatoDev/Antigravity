@@ -286,6 +286,17 @@
     <string name="chat_auth_required_error">Error: Autentikasi Google diperlukan. Silakan login akun Google melalui dialog yang muncul untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_api_key_required_error">Error: Gemini API key diperlukan. Tambahkan key kamu di Pengaturan → Akun untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_model_not_for_chat_error">Model ini tidak bisa dipakai untuk chat dengan akun ini. Pilih model lain.</string>
+    <string name="chat_model_quota_blocked">%1$s kena limit %2$s sebesar %3$d. Bisa dipakai lagi dalam %4$s.</string>
+    <string name="chat_model_quota_blocked_no_time">%1$s kena limit %2$s sebesar %3$d. Coba lagi nanti.</string>
+    <string name="chat_model_quota_blocked_no_limit">%1$s kena limit %2$s. Bisa dipakai lagi dalam %3$s.</string>
+    <string name="chat_model_quota_blocked_plain">%1$s kena limit %2$s. Coba lagi nanti.</string>
+    <string name="chat_model_quota_no_allowance">%1$s tidak punya jatah free tier untuk %2$s di akun ini.</string>
+    <string name="quota_kind_input_tokens">token input</string>
+    <string name="quota_kind_requests">permintaan</string>
+    <string name="quota_kind_generic">kuota</string>
+    <string name="quota_window_day">per hari</string>
+    <string name="quota_window_minute">per menit</string>
+    <string name="quota_window_hour">per jam</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>
@@ -854,5 +865,21 @@
     <string name="slash_category_skill">Skill</string>
     <string name="slash_category_workflow">Workflow</string>
     <string name="slash_workflow_from">Workflow dari %1$s</string>
+    <plurals name="duration_days">
+        <item quantity="one">%d hari</item>
+        <item quantity="other">%d hari</item>
+    </plurals>
+    <plurals name="duration_hours">
+        <item quantity="one">%d jam</item>
+        <item quantity="other">%d jam</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%d menit</item>
+        <item quantity="other">%d menit</item>
+    </plurals>
+    <plurals name="duration_seconds">
+        <item quantity="one">%d detik</item>
+        <item quantity="other">%d detik</item>
+    </plurals>
 </resources>
 

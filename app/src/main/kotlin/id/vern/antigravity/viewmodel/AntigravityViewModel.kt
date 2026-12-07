@@ -51,6 +51,7 @@ import id.vern.antigravity.service.CliSettingsService
 import id.vern.antigravity.service.GeminiApiModelsService
 import id.vern.antigravity.service.GeminiModelProbeService
 import id.vern.antigravity.service.ModelChatVerdict
+import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.CloudCodeQuotaService
 import id.vern.antigravity.service.ConversationTitleGenerator
 import id.vern.antigravity.service.PermissionConfigService
@@ -495,8 +496,8 @@ class AntigravityViewModel : ViewModel() {
     private val mutableCliModels = MutableStateFlow<List<CliModel>>(emptyList())
     val cliModels: StateFlow<List<CliModel>> = mutableCliModels.asStateFlow()
 
-    private val mutableModelProbeVerdicts = MutableStateFlow<Map<String, ModelChatVerdict>>(emptyMap())
-    val modelProbeVerdicts: StateFlow<Map<String, ModelChatVerdict>> = mutableModelProbeVerdicts.asStateFlow()
+    private val mutableModelProbeEntries = MutableStateFlow<Map<String, ProbeEntry>>(emptyMap())
+    val modelProbeEntries: StateFlow<Map<String, ProbeEntry>> = mutableModelProbeEntries.asStateFlow()
 
     private var modelProbeJob: Job? = null
 
@@ -515,7 +516,7 @@ class AntigravityViewModel : ViewModel() {
                         .apply()
                     reconcileSelectionWithCatalog(prefs, geminiResult.models)
                     CliSettingsService.writeCustomModels(context, geminiResult.models)
-                    mutableModelProbeVerdicts.value = GeminiModelProbeService.getVerdicts(context)
+                    mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
                     startModelProbe(context, geminiResult.models)
                 } else {
                     addLog("Models", "Gemini API model fetch failed: ${geminiResult.error ?: "empty model list"}" + (geminiResult.detail?.let { " — $it" } ?: ""))
@@ -564,7 +565,7 @@ class AntigravityViewModel : ViewModel() {
                 models,
                 prioritizeId = selectedModelCliId.value
             ) { probedId, verdict ->
-                mutableModelProbeVerdicts.value = GeminiModelProbeService.getVerdicts(context)
+                mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
                 if (verdict == ModelChatVerdict.NOT_CHAT && probedId == selectedModelCliId.value) {
                     viewModelScope.launch {
                         settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
@@ -580,7 +581,7 @@ class AntigravityViewModel : ViewModel() {
     fun setAuthMode(context: Context, mode: AuthMode) {
         AuthModeStore.setMode(context, mode)
         modelProbeJob?.cancel()
-        mutableModelProbeVerdicts.value = emptyMap()
+        mutableModelProbeEntries.value = emptyMap()
         CliSettingsService.applyAuthMode(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val cacheKey = if (mode == AuthMode.GEMINI_KEY) KEY_GEMINI_MODELS_JSON else KEY_CLI_MODELS_JSON
@@ -606,7 +607,7 @@ class AntigravityViewModel : ViewModel() {
         restartCoreService(context)
         modelProbeJob?.cancel()
         GeminiModelProbeService.clearVerdicts(context)
-        mutableModelProbeVerdicts.value = emptyMap()
+        mutableModelProbeEntries.value = emptyMap()
         refreshCliModels(context, force = true)
     }
 
@@ -1956,17 +1957,24 @@ class AntigravityViewModel : ViewModel() {
         if (!isShellCommand && AuthModeStore.isGeminiKeyMode(context)) {
             val selectedId = selectedModelCliId.value
             if (selectedId != null) {
-                val cachedVerdict = GeminiModelProbeService.getVerdicts(context)[selectedId]
-                    ?: ModelChatVerdict.UNKNOWN
-                if (cachedVerdict == ModelChatVerdict.NOT_CHAT) {
+                val cachedEntry = GeminiModelProbeService.getEntry(context, selectedId)
+                if (cachedEntry?.verdict == ModelChatVerdict.NOT_CHAT) {
                     blockSendForUnusableModel(context, convId)
                     return
-                } else if (cachedVerdict == ModelChatVerdict.UNKNOWN) {
+                }
+                val retryDue = cachedEntry != null && cachedEntry.isRetryDue(System.currentTimeMillis())
+                if (cachedEntry?.httpCode == 429 && !retryDue) {
+                    blockSendForQuotaLimit(context, convId, selectedId, cachedEntry)
+                    return
+                }
+                if (cachedEntry == null || cachedEntry.verdict == ModelChatVerdict.UNKNOWN || retryDue) {
                     val turnConvId = convId
                     viewModelScope.launch {
-                        val verdict = GeminiModelProbeService.probeModel(context, selectedId)
-                        if (verdict == ModelChatVerdict.NOT_CHAT) {
+                        val freshEntry = GeminiModelProbeService.probeModel(context, selectedId)
+                        if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
                             blockSendForUnusableModel(context, turnConvId)
+                        } else if (freshEntry.httpCode == 429) {
+                            blockSendForQuotaLimit(context, turnConvId, selectedId, freshEntry)
                         } else if (mutableIsExecuting.value) {
                             queueMessage(content, currentAttachments)
                         } else {
@@ -1981,11 +1989,11 @@ class AntigravityViewModel : ViewModel() {
         executeAiTurn(context, effectiveContent, convId, currentAttachments, autoTitleSeed)
     }
 
-    private fun blockSendForUnusableModel(context: Context, convId: String) {
+    private fun appendAssistantError(context: Context, convId: String, message: String) {
         val assistantMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             role = MessageRole.ASSISTANT,
-            content = context.getString(R.string.chat_model_not_for_chat_error),
+            content = message,
             status = MessageStatus.SENT,
             thinking = null
         )
@@ -1996,11 +2004,72 @@ class AntigravityViewModel : ViewModel() {
         }
         saveConversationHistory(context)
         saveMessagesForConversation(context, convId, finalMessages)
+    }
+
+    private fun blockSendForUnusableModel(context: Context, convId: String) {
+        appendAssistantError(context, convId, context.getString(R.string.chat_model_not_for_chat_error))
         settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
         addLog("Model", "Blocked send: selected model is not usable for chat (probe)")
         showModelSelector()
+    }
+
+    private fun blockSendForQuotaLimit(context: Context, convId: String, modelId: String, entry: ProbeEntry) {
+        appendAssistantError(context, convId, buildQuotaBlockedMessage(context, modelId, entry))
+        addLog("Model", "Blocked send: selected model hit quota limit (probe)")
+        showModelSelector()
+    }
+
+    private fun quotaLabel(context: Context, entry: ProbeEntry): String {
+        val kindLabel = when (entry.quotaKind) {
+            "input_tokens" -> context.getString(R.string.quota_kind_input_tokens)
+            "requests" -> context.getString(R.string.quota_kind_requests)
+            else -> context.getString(R.string.quota_kind_generic)
+        }
+        val windowLabel = when (entry.quotaWindow) {
+            "day" -> context.getString(R.string.quota_window_day)
+            "minute" -> context.getString(R.string.quota_window_minute)
+            "hour" -> context.getString(R.string.quota_window_hour)
+            else -> null
+        }
+        return if (windowLabel != null) "$kindLabel $windowLabel" else kindLabel
+    }
+
+    private fun formatRetryDuration(context: Context, totalSeconds: Long): String {
+        val seconds = totalSeconds.coerceAtLeast(0L)
+        val days = seconds / 86400L
+        val hours = (seconds % 86400L) / 3600L
+        val minutes = (seconds % 3600L) / 60L
+        val secs = seconds % 60L
+        val resources = context.resources
+        val parts = mutableListOf<String>()
+        if (days > 0) parts += resources.getQuantityString(R.plurals.duration_days, days.toInt(), days.toInt())
+        if (hours > 0) parts += resources.getQuantityString(R.plurals.duration_hours, hours.toInt(), hours.toInt())
+        if (minutes > 0) parts += resources.getQuantityString(R.plurals.duration_minutes, minutes.toInt(), minutes.toInt())
+        if (secs > 0 && days == 0L && hours == 0L) parts += resources.getQuantityString(R.plurals.duration_seconds, secs.toInt(), secs.toInt())
+        if (parts.isEmpty()) parts += resources.getQuantityString(R.plurals.duration_seconds, 0, 0)
+        return parts.joinToString(" ")
+    }
+
+    private fun buildQuotaBlockedMessage(context: Context, modelId: String, entry: ProbeEntry): String {
+        val modelName = selectedModel.value.ifBlank { modelId }
+        val label = quotaLabel(context, entry)
+        if (entry.quotaLimit == 0L) {
+            return context.getString(R.string.chat_model_quota_no_allowance, modelName, label)
+        }
+        val limit = entry.quotaLimit
+        val retryText = entry.retrySeconds?.let { formatRetryDuration(context, it) }
+        return when {
+            limit != null && retryText != null ->
+                context.getString(R.string.chat_model_quota_blocked, modelName, label, limit, retryText)
+            limit != null ->
+                context.getString(R.string.chat_model_quota_blocked_no_time, modelName, label, limit)
+            retryText != null ->
+                context.getString(R.string.chat_model_quota_blocked_no_limit, modelName, label, retryText)
+            else ->
+                context.getString(R.string.chat_model_quota_blocked_plain, modelName, label)
+        }
     }
 
     private val executionWakeLock = WakeLockHolder()

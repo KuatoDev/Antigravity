@@ -67,6 +67,7 @@ import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.ModelChatVerdict
+import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.RuleItem
 import id.vern.antigravity.service.McpServerItem
 import id.vern.antigravity.ui.components.InstallationProgressDialog
@@ -1732,7 +1733,7 @@ fun ModelsAndUsageSettingsPage(
     val isQuotaLoading by viewModel.isQuotaLoading.collectAsStateWithLifecycle()
     val quotaErrorMessage by viewModel.quotaErrorMessage.collectAsStateWithLifecycle()
     val cliModels by viewModel.cliModels.collectAsStateWithLifecycle()
-    val modelProbeVerdicts by viewModel.modelProbeVerdicts.collectAsStateWithLifecycle()
+    val modelProbeEntries by viewModel.modelProbeEntries.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit, userEmail) {
         if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
@@ -2031,11 +2032,14 @@ fun ModelsAndUsageSettingsPage(
             }
 
             val availableModels = userQuotaSummary?.availableModels ?: emptyList()
-            val effectiveModels = remember(userQuotaSummary, availableModels, cliModels, modelProbeVerdicts) {
+            val effectiveModels = remember(userQuotaSummary, availableModels, cliModels, modelProbeEntries) {
                 if (cliModels.isNotEmpty()) {
                     cliModels
                         .filter { AgyModelsService.isRealAiModel(it.cliId, it.displayName) }
-                        .filter { modelProbeVerdicts[it.cliId] != ModelChatVerdict.NOT_CHAT }
+                        .filter { model ->
+                            val probeEntry = modelProbeEntries[model.cliId]
+                            probeEntry?.verdict != ModelChatVerdict.NOT_CHAT && probeEntry?.httpCode != 429
+                        }
                         .map { cli ->
                             val matchingAvail = availableModels.firstOrNull { avail ->
                                 avail.modelId.equals(cli.cliId, ignoreCase = true) ||

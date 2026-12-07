@@ -18,6 +18,21 @@ enum class ModelChatVerdict {
     UNKNOWN
 }
 
+data class ProbeEntry(
+    val verdict: ModelChatVerdict,
+    val probedAt: Long,
+    val httpCode: Int? = null,
+    val retrySeconds: Long? = null,
+    val quotaKind: String? = null,
+    val quotaWindow: String? = null,
+    val quotaLimit: Long? = null,
+    val quotaMetric: String? = null
+) {
+    fun isRetryDue(nowMs: Long): Boolean {
+        return retrySeconds != null && nowMs >= probedAt + retrySeconds * 1000L
+    }
+}
+
 object GeminiModelProbeService {
     private const val TAG = "GeminiModelProbe"
     private const val PREFS_NAME = "gemini_model_probe_prefs"
@@ -34,10 +49,10 @@ object GeminiModelProbeService {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    private fun readEntries(context: Context): MutableMap<String, Pair<ModelChatVerdict, Long>> {
+    private fun readEntries(context: Context): MutableMap<String, ProbeEntry> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
-        val entries = mutableMapOf<String, Pair<ModelChatVerdict, Long>>()
+        val entries = mutableMapOf<String, ProbeEntry>()
         if (apiKey.isEmpty()) return entries
         val fingerprint = keyFingerprint(apiKey)
         val storedFingerprint = prefs.getString(KEY_FINGERPRINT, null)
@@ -63,25 +78,44 @@ object GeminiModelProbeService {
             } catch (e: IllegalArgumentException) {
                 ModelChatVerdict.UNKNOWN
             }
-            entries[modelId] = verdict to entry.optLong("t", 0L)
+            entries[modelId] = ProbeEntry(
+                verdict = verdict,
+                probedAt = entry.optLong("t", 0L),
+                httpCode = if (entry.has("c")) entry.optInt("c") else null,
+                retrySeconds = if (entry.has("r")) entry.optLong("r") else null,
+                quotaKind = entry.optString("k").ifBlank { null },
+                quotaWindow = entry.optString("w").ifBlank { null },
+                quotaLimit = if (entry.has("l")) entry.optLong("l") else null,
+                quotaMetric = entry.optString("m").ifBlank { null }
+            )
         }
         return entries
     }
 
-    private fun writeEntries(context: Context, entries: Map<String, Pair<ModelChatVerdict, Long>>) {
+    private fun writeEntries(context: Context, entries: Map<String, ProbeEntry>) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val root = JSONObject()
-        for ((modelId, verdictAndTime) in entries) {
+        for ((modelId, probeEntry) in entries) {
             val entry = JSONObject()
-            entry.put("v", verdictAndTime.first.name)
-            entry.put("t", verdictAndTime.second)
+            entry.put("v", probeEntry.verdict.name)
+            entry.put("t", probeEntry.probedAt)
+            probeEntry.httpCode?.let { entry.put("c", it) }
+            probeEntry.retrySeconds?.let { entry.put("r", it) }
+            probeEntry.quotaKind?.let { entry.put("k", it) }
+            probeEntry.quotaWindow?.let { entry.put("w", it) }
+            probeEntry.quotaLimit?.let { entry.put("l", it) }
+            probeEntry.quotaMetric?.let { entry.put("m", it) }
             root.put(modelId, entry)
         }
         prefs.edit().putString(KEY_VERDICTS_JSON, root.toString()).apply()
     }
 
-    fun getVerdicts(context: Context): Map<String, ModelChatVerdict> {
-        return readEntries(context).mapValues { it.value.first }
+    fun getEntries(context: Context): Map<String, ProbeEntry> {
+        return readEntries(context)
+    }
+
+    fun getEntry(context: Context, modelId: String): ProbeEntry? {
+        return readEntries(context)[modelId]
     }
 
     fun clearVerdicts(context: Context) {
@@ -92,24 +126,146 @@ object GeminiModelProbeService {
             .apply()
     }
 
-    suspend fun probeModel(context: Context, modelId: String): ModelChatVerdict = withContext(Dispatchers.IO) {
+    suspend fun probeModel(context: Context, modelId: String): ProbeEntry = withContext(Dispatchers.IO) {
         val outcome = probeModelWithCode(context, modelId)
         val entries = readEntries(context)
-        entries[modelId] = outcome.verdict to System.currentTimeMillis()
+        val entry = entryFromOutcome(outcome, System.currentTimeMillis())
+        entries[modelId] = entry
         writeEntries(context, entries)
-        outcome.verdict
+        entry
     }
 
     private data class ProbeOutcome(
         val verdict: ModelChatVerdict,
-        val httpCode: Int?
+        val httpCode: Int?,
+        val retrySeconds: Long? = null,
+        val quotaKind: String? = null,
+        val quotaWindow: String? = null,
+        val quotaLimit: Long? = null,
+        val quotaMetric: String? = null
     )
+
+    private fun entryFromOutcome(outcome: ProbeOutcome, probedAt: Long): ProbeEntry {
+        return ProbeEntry(
+            verdict = outcome.verdict,
+            probedAt = probedAt,
+            httpCode = outcome.httpCode,
+            retrySeconds = outcome.retrySeconds,
+            quotaKind = outcome.quotaKind,
+            quotaWindow = outcome.quotaWindow,
+            quotaLimit = outcome.quotaLimit,
+            quotaMetric = outcome.quotaMetric
+        )
+    }
 
     // A 429 whose quota limit is 0 means the model has no free allowance
     // at all for this key, so it fails on every attempt: it is unusable
     // for chat, not merely busy. Any other 429 stays UNKNOWN.
     private fun hasZeroQuotaLimit(errBody: String): Boolean {
         return Regex("limit:\\s*0([,}\\s])", RegexOption.IGNORE_CASE).containsMatchIn(errBody)
+    }
+
+    private data class QuotaDetails(
+        val kind: String?,
+        val window: String?,
+        val limit: Long?,
+        val metric: String?
+    )
+
+    private fun windowFromText(text: String): String {
+        val lower = text.lowercase()
+        return when {
+            lower.contains("perday") || lower.contains("per day") -> "day"
+            lower.contains("perminute") || lower.contains("per minute") -> "minute"
+            lower.contains("perhour") || lower.contains("per hour") -> "hour"
+            else -> ""
+        }
+    }
+
+    private fun kindFromMetric(metric: String?): String? {
+        if (metric == null) return null
+        val lower = metric.lowercase()
+        return when {
+            lower.contains("input_token") -> "input_tokens"
+            lower.contains("requests") -> "requests"
+            else -> null
+        }
+    }
+
+    private fun kindFromText(text: String): String? {
+        val lower = text.lowercase()
+        return when {
+            lower.contains("input token") -> "input_tokens"
+            lower.contains("requests") -> "requests"
+            else -> null
+        }
+    }
+
+    private fun parseRetryDelaySeconds(errBody: String): Long? {
+        try {
+            val error = JSONObject(errBody).optJSONObject("error")
+            val details = error?.optJSONArray("details")
+            if (details != null) {
+                for (i in 0 until details.length()) {
+                    val detail = details.optJSONObject(i) ?: continue
+                    if (!detail.optString("@type").contains("RetryInfo", ignoreCase = true)) continue
+                    val rawDelay = detail.optString("retryDelay", "").trim()
+                    val seconds = rawDelay.removeSuffix("s").toDoubleOrNull()?.toLong()
+                    if (seconds != null) return seconds
+                }
+            }
+        } catch (e: Exception) {
+        }
+        val retryMatch = Regex(
+            "Please retry in (?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?",
+            RegexOption.IGNORE_CASE
+        ).find(errBody) ?: return null
+        val hours = retryMatch.groupValues[1].toLongOrNull() ?: 0L
+        val minutes = retryMatch.groupValues[2].toLongOrNull() ?: 0L
+        val seconds = retryMatch.groupValues[3].toDoubleOrNull()?.toLong() ?: 0L
+        val total = hours * 3600L + minutes * 60L + seconds
+        return if (total > 0L) total else null
+    }
+
+    private fun parseQuotaDetails(errBody: String): QuotaDetails? {
+        var kind: String? = null
+        var window: String? = null
+        var limit: Long? = null
+        var metric: String? = null
+        try {
+            val error = JSONObject(errBody).optJSONObject("error")
+            val details = error?.optJSONArray("details")
+            if (details != null) {
+                for (i in 0 until details.length()) {
+                    val detail = details.optJSONObject(i) ?: continue
+                    if (!detail.optString("@type").contains("QuotaFailure", ignoreCase = true)) continue
+                    val violations = detail.optJSONArray("violations") ?: continue
+                    val violation = violations.optJSONObject(0) ?: continue
+                    metric = violation.optString("quotaMetric").ifBlank { null }
+                    val quotaId = violation.optString("quotaId", "")
+                    val description = violation.optString("description", "")
+                    kind = kindFromMetric(metric) ?: kindFromText(description)
+                    window = windowFromText(quotaId).ifBlank { null } ?: windowFromText(description).ifBlank { null }
+                    break
+                }
+            }
+            val message = error?.optString("message", "") ?: ""
+            limit = Regex("limit:\\s*(\\d+)").find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        } catch (e: Exception) {
+        }
+        if (kind == null && window == null && limit == null && metric == null) {
+            val textMatch = Regex(
+                "(input tokens|requests) per (day|minute|hour)",
+                RegexOption.IGNORE_CASE
+            ).find(errBody)
+            if (textMatch != null) {
+                kind = if (textMatch.groupValues[1].equals("input tokens", ignoreCase = true)) "input_tokens" else "requests"
+                window = textMatch.groupValues[2].lowercase()
+                limit = Regex("limit:\\s*(\\d+)").find(errBody)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            }
+        }
+        if (kind == null && window == null && limit == null && metric == null) return null
+        return QuotaDetails(kind, window, limit, metric)
     }
 
     private suspend fun probeModelWithCode(context: Context, modelId: String): ProbeOutcome = withContext(Dispatchers.IO) {
@@ -141,6 +297,8 @@ object GeminiModelProbeService {
                 ""
             }
             conn.disconnect()
+            val retrySeconds = if (code == 429) parseRetryDelaySeconds(errBody) else null
+            val quotaDetails = if (code == 429) parseQuotaDetails(errBody) else null
             val verdict = when {
                 code == 404 -> ModelChatVerdict.NOT_CHAT
                 code == 400 && (errBody.contains("API_KEY_INVALID", ignoreCase = true) || errBody.contains("API key not valid", ignoreCase = true)) -> ModelChatVerdict.UNKNOWN
@@ -148,7 +306,7 @@ object GeminiModelProbeService {
                 code == 429 && hasZeroQuotaLimit(errBody) -> ModelChatVerdict.NOT_CHAT
                 else -> ModelChatVerdict.UNKNOWN
             }
-            ProbeOutcome(verdict, code)
+            ProbeOutcome(verdict, code, retrySeconds, quotaDetails?.kind, quotaDetails?.window, quotaDetails?.limit, quotaDetails?.metric)
         } catch (e: Exception) {
             ProbeOutcome(ModelChatVerdict.UNKNOWN, null)
         }
@@ -164,14 +322,15 @@ object GeminiModelProbeService {
         val cached = readEntries(context)
         val pending = models.filter { model ->
             val entry = cached[model.cliId]
-            entry == null || (entry.first == ModelChatVerdict.UNKNOWN && now - entry.second >= UNKNOWN_RETRY_AFTER_MS)
+            entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
+                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now)))
         }.sortedByDescending { it.cliId == prioritizeId }
             .take(MAX_PROBES_PER_CYCLE)
         for ((index, model) in pending.withIndex()) {
             if (index > 0) delay(PROBE_DELAY_MS)
             val outcome = probeModelWithCode(context, model.cliId)
             val entries = readEntries(context)
-            entries[model.cliId] = outcome.verdict to System.currentTimeMillis()
+            entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
             writeEntries(context, entries)
             onVerdict(model.cliId, outcome.verdict)
             Log.d(TAG, "Probe ${model.cliId}: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")

@@ -286,6 +286,17 @@
     <string name="chat_auth_required_error">Error: Google authentication required. Please sign in via the Google account dialog to start interacting with the AI agent.</string>
     <string name="chat_api_key_required_error">Error: A Gemini API key is required. Add your key in Settings → Account to start interacting with the AI agent.</string>
     <string name="chat_model_not_for_chat_error">This model can\'t be used for chat with this account. Pick another model.</string>
+    <string name="chat_model_quota_blocked">%1$s hit its %2$s limit of %3$d. It can be used again in %4$s.</string>
+    <string name="chat_model_quota_blocked_no_time">%1$s hit its %2$s limit of %3$d. Try again later.</string>
+    <string name="chat_model_quota_blocked_no_limit">%1$s hit its %2$s limit. It can be used again in %3$s.</string>
+    <string name="chat_model_quota_blocked_plain">%1$s hit its %2$s limit. Try again later.</string>
+    <string name="chat_model_quota_no_allowance">%1$s has no free-tier allowance for %2$s on this account.</string>
+    <string name="quota_kind_input_tokens">input tokens</string>
+    <string name="quota_kind_requests">requests</string>
+    <string name="quota_kind_generic">quota</string>
+    <string name="quota_window_day">per day</string>
+    <string name="quota_window_minute">per minute</string>
+    <string name="quota_window_hour">per hour</string>
     <string name="chat_task_completed">Task completed</string>
     <string name="chat_step_execution_finished">Initial step completed: %s. Awaiting further instructions.</string>
     <string name="chat_inspection_finished">Inspection completed. Awaiting further instructions.</string>
@@ -854,5 +865,21 @@
     <string name="slash_category_skill">Skill</string>
     <string name="slash_category_workflow">Workflow</string>
     <string name="slash_workflow_from">Workflow from %1$s</string>
+    <plurals name="duration_days">
+        <item quantity="one">%d day</item>
+        <item quantity="other">%d days</item>
+    </plurals>
+    <plurals name="duration_hours">
+        <item quantity="one">%d hour</item>
+        <item quantity="other">%d hours</item>
+    </plurals>
+    <plurals name="duration_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <plurals name="duration_seconds">
+        <item quantity="one">%d second</item>
+        <item quantity="other">%d seconds</item>
+    </plurals>
 </resources>
 
