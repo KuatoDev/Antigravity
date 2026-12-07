@@ -40,7 +40,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -247,8 +246,6 @@ fun ChatInputBar(
         }
     }
 
-    // UI-S14: the aurora animation only runs while the input is focused.
-    var inputFocused by remember { mutableStateOf(false) }
     val infiniteTransition = rememberInfiniteTransition(label = "AgentCardAurora")
     val rotationDegrees by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -771,7 +768,6 @@ fun ChatInputBar(
                         }
                     )
             ) {
-                if (!inputFocused) return@Canvas
                 val w = size.width
                 val h = size.height
                 val cx = w / 2f
@@ -820,7 +816,6 @@ fun ChatInputBar(
                     .fillMaxWidth()
                     .drawWithContent {
                         drawContent()
-                        if (!inputFocused) return@drawWithContent
 
                         val strokeWidth = 1.35.dp.toPx()
                         val halfStroke = strokeWidth / 2f
@@ -956,7 +951,6 @@ fun ChatInputBar(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { inputFocused = it.isFocused }
                             .padding(horizontal = 2.dp, vertical = 2.dp)
                     )
                 }
