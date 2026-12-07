@@ -565,13 +565,24 @@ class AntigravityViewModel : ViewModel() {
                 models,
                 prioritizeId = selectedModelCliId.value
             ) { probedId, verdict ->
-                mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
-                if (verdict == ModelChatVerdict.NOT_CHAT && probedId == selectedModelCliId.value) {
+                val entries = GeminiModelProbeService.getEntries(context)
+                mutableModelProbeEntries.value = entries
+                // The selected model is re-checked once an hour, so a
+                // re-probe that hits its quota must clear the selection
+                // too — otherwise a hidden model stays selected.
+                val quotaHit = entries[probedId]?.httpCode == 429
+                if (probedId == selectedModelCliId.value &&
+                    (verdict == ModelChatVerdict.NOT_CHAT || quotaHit)
+                ) {
                     viewModelScope.launch {
                         settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
                         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             .edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
-                        addLog("Model", "Cleared selected model $probedId: not usable for chat (probe)")
+                        addLog(
+                            "Model",
+                            if (quotaHit) "Cleared selected model $probedId: hit quota limit (probe)"
+                            else "Cleared selected model $probedId: not usable for chat (probe)"
+                        )
                     }
                 }
             }
