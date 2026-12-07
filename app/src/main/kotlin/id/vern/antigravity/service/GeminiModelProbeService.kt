@@ -105,6 +105,13 @@ object GeminiModelProbeService {
         val httpCode: Int?
     )
 
+    // A 429 whose quota limit is 0 means the model has no free allowance
+    // at all for this key, so it fails on every attempt: it is unusable
+    // for chat, not merely busy. Any other 429 stays UNKNOWN.
+    private fun hasZeroQuotaLimit(errBody: String): Boolean {
+        return Regex("limit:\\s*0([,}\\s])", RegexOption.IGNORE_CASE).containsMatchIn(errBody)
+    }
+
     private suspend fun probeModelWithCode(context: Context, modelId: String): ProbeOutcome = withContext(Dispatchers.IO) {
         val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
         if (apiKey.isEmpty()) return@withContext ProbeOutcome(ModelChatVerdict.UNKNOWN, null)
@@ -138,6 +145,7 @@ object GeminiModelProbeService {
                 code == 404 -> ModelChatVerdict.NOT_CHAT
                 code == 400 && (errBody.contains("API_KEY_INVALID", ignoreCase = true) || errBody.contains("API key not valid", ignoreCase = true)) -> ModelChatVerdict.UNKNOWN
                 code == 400 -> ModelChatVerdict.NOT_CHAT
+                code == 429 && hasZeroQuotaLimit(errBody) -> ModelChatVerdict.NOT_CHAT
                 else -> ModelChatVerdict.UNKNOWN
             }
             ProbeOutcome(verdict, code)
