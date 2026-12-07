@@ -448,6 +448,8 @@
     <string name="model_switched_fallback">%1$s is not available for this account. Switched to %2$s.</string>
     <string name="model_switched_none">%1$s is not available for this account. No model is selected.</string>
     <string name="quota_models_load_failed">Could not load the model list from Google. Availability is unknown; no model is locked.</string>
+    <string name="model_list_stale_note">Could not refresh the model list — showing the last saved list.</string>
+    <string name="model_list_retry">Reload</string>
     <string name="theme_preset_custom">Custom</string>
     <string name="color_picker_title_bg">Select Background Color</string>
     <string name="color_picker_title_fg">Select Foreground Color</string>

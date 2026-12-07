@@ -213,6 +213,7 @@ fun ModelSelectorDialog(
     codeAssistTier: CodeAssistTier? = null,
     cliModels: List<CliModel> = emptyList(),
     modelsErrorMessage: String? = null,
+    onRetryLoadModels: (() -> Unit)? = null,
     onModelSelected: (model: String, thinking: String, cliId: String?) -> Unit,
     onDismissRequest: () -> Unit
 ) {
@@ -493,11 +494,30 @@ fun ModelSelectorDialog(
 
                 if (!modelsErrorMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = modelsErrorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(R.string.model_list_stale_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onRetryLoadModels != null) {
+                            TextButton(
+                                onClick = onRetryLoadModels,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.model_list_retry),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AntigravityBlue
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))

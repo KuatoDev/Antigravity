@@ -1896,7 +1896,7 @@ fun ChatScreen(
     if (showModelSelector) {
         LaunchedEffect(Unit) {
             viewModel.refreshUserQuota(context)
-            viewModel.refreshCliModels(context)
+            viewModel.refreshCliModels(context, force = true)
         }
         ModelSelectorDialog(
             selectedModel = selectedModel,
@@ -1905,6 +1905,10 @@ fun ChatScreen(
             codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,
+            onRetryLoadModels = {
+                viewModel.refreshUserQuota(context)
+                viewModel.refreshCliModels(context, force = true)
+            },
             onModelSelected = { model, thinking, cliId ->
                 viewModel.setModel(context, model, thinking, cliId)
             },

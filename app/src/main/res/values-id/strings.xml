@@ -448,6 +448,8 @@
     <string name="model_switched_fallback">%1$s tidak tersedia untuk akun ini. Dialihkan ke %2$s.</string>
     <string name="model_switched_none">%1$s tidak tersedia untuk akun ini. Tidak ada model yang dipilih.</string>
     <string name="quota_models_load_failed">Daftar model dari Google tidak dapat dimuat. Ketersediaan belum diketahui; tidak ada model yang dikunci.</string>
+    <string name="model_list_stale_note">Daftar model tidak bisa diperbarui — menampilkan daftar terakhir.</string>
+    <string name="model_list_retry">Muat ulang</string>
     <string name="theme_preset_custom">Custom</string>
     <string name="color_picker_title_bg">Pilih Warna Background</string>
     <string name="color_picker_title_fg">Pilih Warna Foreground</string>
