@@ -141,6 +141,7 @@ object GeminiModelProbeService {
     suspend fun probeUncachedModels(
         context: Context,
         models: List<CliModel>,
+        prioritizeId: String? = null,
         onVerdict: (String, ModelChatVerdict) -> Unit
     ) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -148,7 +149,8 @@ object GeminiModelProbeService {
         val pending = models.filter { model ->
             val entry = cached[model.cliId]
             entry == null || (entry.first == ModelChatVerdict.UNKNOWN && now - entry.second >= UNKNOWN_RETRY_AFTER_MS)
-        }.take(MAX_PROBES_PER_CYCLE)
+        }.sortedByDescending { it.cliId == prioritizeId }
+            .take(MAX_PROBES_PER_CYCLE)
         for ((index, model) in pending.withIndex()) {
             if (index > 0) delay(PROBE_DELAY_MS)
             val outcome = probeModelWithCode(context, model.cliId)

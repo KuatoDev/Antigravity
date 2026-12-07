@@ -559,8 +559,20 @@ class AntigravityViewModel : ViewModel() {
         if (!AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
         modelProbeJob = viewModelScope.launch {
-            GeminiModelProbeService.probeUncachedModels(context, models) { _, _ ->
+            GeminiModelProbeService.probeUncachedModels(
+                context,
+                models,
+                prioritizeId = selectedModelCliId.value
+            ) { probedId, verdict ->
                 mutableModelProbeVerdicts.value = GeminiModelProbeService.getVerdicts(context)
+                if (verdict == ModelChatVerdict.NOT_CHAT && probedId == selectedModelCliId.value) {
+                    viewModelScope.launch {
+                        settingsPreferencesDelegate.setSelectedModelCliIdDirect(null)
+                        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit().remove(KEY_SELECTED_MODEL_CLI_ID).apply()
+                        addLog("Model", "Cleared selected model $probedId: not usable for chat (probe)")
+                    }
+                }
             }
         }
     }
