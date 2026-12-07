@@ -2032,7 +2032,7 @@ class AntigravityViewModel : ViewModel() {
         showModelSelector()
     }
 
-    private fun quotaLabel(context: Context, entry: ProbeEntry): String {
+    fun quotaLabel(context: Context, entry: ProbeEntry): String {
         val kindLabel = when (entry.quotaKind) {
             "input_tokens" -> context.getString(R.string.quota_kind_input_tokens)
             "requests" -> context.getString(R.string.quota_kind_requests)
@@ -2047,7 +2047,7 @@ class AntigravityViewModel : ViewModel() {
         return if (windowLabel != null) "$kindLabel $windowLabel" else kindLabel
     }
 
-    private fun formatRetryDuration(context: Context, totalSeconds: Long): String {
+    fun formatRetryDuration(context: Context, totalSeconds: Long): String {
         val seconds = totalSeconds.coerceAtLeast(0L)
         val days = seconds / 86400L
         val hours = (seconds % 86400L) / 3600L

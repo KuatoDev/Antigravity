@@ -2037,8 +2037,11 @@ fun ModelsAndUsageSettingsPage(
                     cliModels
                         .filter { AgyModelsService.isRealAiModel(it.cliId, it.displayName) }
                         .filter { model ->
+                            // NOT_CHAT stays hidden. A 429 model stays
+                            // visible but limited (see the row below) so its
+                            // recovery time remains visible.
                             val probeEntry = modelProbeEntries[model.cliId]
-                            probeEntry?.verdict != ModelChatVerdict.NOT_CHAT && probeEntry?.httpCode != 429
+                            probeEntry?.verdict != ModelChatVerdict.NOT_CHAT
                         }
                         .map { cli ->
                             val matchingAvail = availableModels.firstOrNull { avail ->
@@ -2060,7 +2063,13 @@ fun ModelsAndUsageSettingsPage(
                                 }
                                 ownerGroup?.buckets?.firstOrNull()?.resetTime
                             }
-                            val availStatus = if (isKeyMode) ModelAvailability.AVAILABLE else matchingAvail?.availability ?: ModelAvailability.AVAILABLE
+                            // Key mode: availability comes from the probe
+                            // entries, the same source as the picker. Only
+                            // a proven CHAT verdict counts as available;
+                            // anything else is unknown until probed.
+                            val availStatus = if (isKeyMode) {
+                                if (modelProbeEntries[cli.cliId]?.verdict == ModelChatVerdict.CHAT) ModelAvailability.AVAILABLE else ModelAvailability.UNKNOWN
+                            } else matchingAvail?.availability ?: ModelAvailability.AVAILABLE
                             AvailableModelInfo(
                                 modelId = cli.cliId,
                                 displayName = cli.label.ifBlank { cli.displayName },
@@ -2127,7 +2136,43 @@ fun ModelsAndUsageSettingsPage(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                                         )
-                                        if (m.availability == ModelAvailability.UNAVAILABLE) {
+                                        // Key mode: status comes from the probe entries, the
+                                        // same source as the picker. A 429 model shows its
+                                        // limit and recovery time; only CHAT is labeled
+                                        // available; anything unprobed is never labeled
+                                        // available.
+                                        if (isKeyMode) {
+                                            val probeEntry = modelProbeEntries[m.modelId]
+                                            if (probeEntry != null && probeEntry.httpCode == 429) {
+                                                val limitText = probeEntry.quotaLimit?.let { limit ->
+                                                    "${viewModel.quotaLabel(context, probeEntry)} · ${stringResource(R.string.model_quota_limit_value, limit)}"
+                                                } ?: viewModel.quotaLabel(context, probeEntry)
+                                                val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
+                                                    ?.takeIf { it > 0 }
+                                                    ?.let { viewModel.formatRetryDuration(context, it) }
+                                                    ?.let { stringResource(R.string.model_available_again_in, it) }
+                                                Text(
+                                                    text = listOfNotNull(limitText, recoveryText).joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
+                                                Text(
+                                                    text = stringResource(R.string.status_model_available),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = AntigravityGreen
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = stringResource(R.string.model_not_checked),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                                )
+                                            }
+                                        } else if (m.availability == ModelAvailability.UNAVAILABLE) {
                                             Text(
                                                 text = stringResource(R.string.model_status_unavailable_account),
                                                 style = MaterialTheme.typography.labelSmall,

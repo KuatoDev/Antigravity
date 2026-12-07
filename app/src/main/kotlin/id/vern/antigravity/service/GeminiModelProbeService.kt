@@ -31,6 +31,14 @@ data class ProbeEntry(
     fun isRetryDue(nowMs: Long): Boolean {
         return retrySeconds != null && nowMs >= probedAt + retrySeconds * 1000L
     }
+
+    // Seconds until the stored retry delay elapses, or null when the
+    // entry carries no retry delay. Zero or negative when the retry
+    // time already passed and the entry is due for re-probe.
+    fun remainingRetrySeconds(nowMs: Long): Long? {
+        val retry = retrySeconds ?: return null
+        return (probedAt + retry * 1000L - nowMs) / 1000L
+    }
 }
 
 object GeminiModelProbeService {
@@ -346,12 +354,7 @@ object GeminiModelProbeService {
         val pending = models.filter { model ->
             val entry = cached[model.cliId]
             entry == null || (entry.verdict == ModelChatVerdict.UNKNOWN &&
-                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now))) ||
-                // Re-check the selected model once an hour: a CHAT verdict
-                // from when its quota still worked must not keep it
-                // selectable forever after the quota is exhausted.
-                (model.cliId == prioritizeId && entry != null &&
-                    now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS)
+                (now - entry.probedAt >= UNKNOWN_RETRY_AFTER_MS || entry.isRetryDue(now)))
         }.sortedByDescending { it.cliId == prioritizeId }
             .take(MAX_PROBES_PER_CYCLE)
         for ((index, model) in pending.withIndex()) {

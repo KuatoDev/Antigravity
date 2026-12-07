@@ -1906,6 +1906,9 @@ fun ChatScreen(
             codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
             cliModels = cliModels,
             probeEntries = modelProbeEntries,
+            isKeyMode = AuthModeStore.isGeminiKeyMode(context),
+            formatRetryDuration = { seconds -> viewModel.formatRetryDuration(context, seconds) },
+            quotaLabel = { entry -> viewModel.quotaLabel(context, entry) },
             modelsErrorMessage = quotaErrorMessage,
             onRetryLoadModels = {
                 viewModel.refreshUserQuota(context)

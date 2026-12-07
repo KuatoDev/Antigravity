@@ -215,6 +215,9 @@ fun ModelSelectorDialog(
     codeAssistTier: CodeAssistTier? = null,
     cliModels: List<CliModel> = emptyList(),
     probeEntries: Map<String, ProbeEntry> = emptyMap(),
+    isKeyMode: Boolean = false,
+    formatRetryDuration: ((Long) -> String)? = null,
+    quotaLabel: ((ProbeEntry) -> String)? = null,
     modelsErrorMessage: String? = null,
     onRetryLoadModels: (() -> Unit)? = null,
     onModelSelected: (model: String, thinking: String, cliId: String?) -> Unit,
@@ -227,8 +230,10 @@ fun ModelSelectorDialog(
     val displayedModels = remember(cliModels, probeEntries) {
         cliModels
             .filter { model ->
-                val probeEntry = probeEntries[model.cliId]
-                probeEntry?.verdict != ModelChatVerdict.NOT_CHAT && probeEntry?.httpCode != 429
+                // NOT_CHAT stays hidden. A 429 model stays visible but
+                // disabled (see the card below) so its recovery time
+                // remains visible instead of vanishing with the info.
+                probeEntries[model.cliId]?.verdict != ModelChatVerdict.NOT_CHAT
             }
             .toDisplayAiModels()
     }
@@ -321,21 +326,50 @@ fun ModelSelectorDialog(
                             }
                         val isAvailableForAccount = modelAvailability != ModelAvailability.UNAVAILABLE
 
+                        // Key mode only: the probe entries are the source
+                        // of truth. A 429 model stays visible but disabled,
+                        // with its limit and recovery time. The lookup uses
+                        // the variant for the current effort — the same ID
+                        // the send guard checks.
+                        val probeEntry = if (isKeyMode) {
+                            val lookupId = model.cliIdFor(selectedThinking) ?: model.cliId
+                            lookupId?.let { probeEntries[it] }
+                        } else null
+                        val isProbeLimited = probeEntry?.httpCode == 429
+                        val isCardEnabled = isAvailableForAccount && !isProbeLimited
+                        val probeInfoText = if (isProbeLimited && probeEntry != null) {
+                            val limitText = probeEntry.quotaLimit?.let { limit ->
+                                val label = quotaLabel?.invoke(probeEntry)
+                                if (label != null) "$label · ${stringResource(R.string.model_quota_limit_value, limit)}" else null
+                            } ?: quotaLabel?.invoke(probeEntry)
+                            val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
+                                ?.takeIf { it > 0 }
+                                ?.let { formatRetryDuration?.invoke(it) }
+                                ?.let { stringResource(R.string.model_available_again_in, it) }
+                            listOfNotNull(limitText, recoveryText).joinToString(" · ").takeIf { it.isNotBlank() }
+                        } else null
+
                         Card(
                             shape = RoundedCornerShape(10.dp),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isSelected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
-                                else if (!isAvailableForAccount) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+                                else if (!isCardEnabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                             ),
                             border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isAvailableForAccount) 0.3f else 0.15f)),
+                            else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isCardEnabled) 0.3f else 0.15f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
-                                    if (isAvailableForAccount) {
+                                    if (isCardEnabled) {
                                         onModelSelected(model.id, selectedThinking, model.cliIdFor(selectedThinking))
+                                    } else if (isProbeLimited) {
+                                        Toast.makeText(
+                                            context,
+                                            probeInfoText ?: context.getString(R.string.model_toast_not_available, model.name),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     } else {
                                         Toast.makeText(
                                             context,
@@ -349,7 +383,7 @@ fun ModelSelectorDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(12.dp)
-                                    .alpha(if (isAvailableForAccount) 1f else 0.55f)
+                                    .alpha(if (isCardEnabled) 1f else 0.55f)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -422,6 +456,16 @@ fun ModelSelectorDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         lineHeight = 16.sp
+                                    )
+                                }
+
+                                if (probeInfoText != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = probeInfoText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.error
                                     )
                                 }
 

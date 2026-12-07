@@ -297,6 +297,9 @@
     <string name="quota_window_day">per day</string>
     <string name="quota_window_minute">per minute</string>
     <string name="quota_window_hour">per hour</string>
+    <string name="model_available_again_in">Available again in %1$s</string>
+    <string name="model_not_checked">Not checked yet</string>
+    <string name="model_quota_limit_value">limit %1$d</string>
     <string name="chat_task_completed">Task completed</string>
     <string name="chat_step_execution_finished">Initial step completed: %s. Awaiting further instructions.</string>
     <string name="chat_inspection_finished">Inspection completed. Awaiting further instructions.</string>

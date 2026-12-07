@@ -297,6 +297,9 @@
     <string name="quota_window_day">per hari</string>
     <string name="quota_window_minute">per menit</string>
     <string name="quota_window_hour">per jam</string>
+    <string name="model_available_again_in">Tersedia lagi dalam %1$s</string>
+    <string name="model_not_checked">Belum dicek</string>
+    <string name="model_quota_limit_value">limit %1$d</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>
