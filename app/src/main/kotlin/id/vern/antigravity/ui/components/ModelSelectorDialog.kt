@@ -249,33 +249,35 @@ fun ModelSelectorDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    val tierType = codeAssistTier?.tierType ?: SubscriptionTierType.FREE
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = when (tierType) {
-                            SubscriptionTierType.ULTRA -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
-                            SubscriptionTierType.PRO -> AntigravityBlue.copy(alpha = 0.15f)
-                            SubscriptionTierType.ENTERPRISE -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
-                            else -> MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ) {
-                        Text(
-                            text = when (tierType) {
-                                SubscriptionTierType.ULTRA -> stringResource(R.string.account_tier_ultra)
-                                SubscriptionTierType.PRO -> stringResource(R.string.account_tier_pro)
-                                SubscriptionTierType.ENTERPRISE -> stringResource(R.string.account_tier_enterprise)
-                                else -> stringResource(R.string.account_tier_free)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                    if (codeAssistTier != null) {
+                        val tierType = codeAssistTier.tierType
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
                             color = when (tierType) {
-                                SubscriptionTierType.ULTRA -> MaterialTheme.colorScheme.tertiary
-                                SubscriptionTierType.PRO -> AntigravityBlue
-                                SubscriptionTierType.ENTERPRISE -> MaterialTheme.colorScheme.secondary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                                SubscriptionTierType.ULTRA -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
+                                SubscriptionTierType.PRO -> AntigravityBlue.copy(alpha = 0.15f)
+                                SubscriptionTierType.ENTERPRISE -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = when (tierType) {
+                                    SubscriptionTierType.ULTRA -> stringResource(R.string.account_tier_ultra)
+                                    SubscriptionTierType.PRO -> stringResource(R.string.account_tier_pro)
+                                    SubscriptionTierType.ENTERPRISE -> stringResource(R.string.account_tier_enterprise)
+                                    else -> stringResource(R.string.account_tier_free)
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = when (tierType) {
+                                    SubscriptionTierType.ULTRA -> MaterialTheme.colorScheme.tertiary
+                                    SubscriptionTierType.PRO -> AntigravityBlue
+                                    SubscriptionTierType.ENTERPRISE -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
 

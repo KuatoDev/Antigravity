@@ -1712,6 +1712,7 @@ fun ModelsAndUsageSettingsPage(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    val isKeyMode = AuthModeStore.isGeminiKeyMode(context)
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val enableCreditOverages by viewModel.enableCreditOverages.collectAsStateWithLifecycle()
     val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
@@ -1940,76 +1941,80 @@ fun ModelsAndUsageSettingsPage(
                 Spacer(modifier = Modifier.height(20.dp))
             }
 
-            SettingsSectionTitle(title = stringResource(R.string.settings_section_model_credits))
-            SettingsCard {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = stringResource(R.string.settings_enable_ai_credit_overages_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = stringResource(R.string.settings_enable_ai_credit_overages_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        Switch(
-                            checked = enableCreditOverages,
-                            onCheckedChange = { viewModel.setEnableCreditOverages(context, it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = AntigravityBlue
-                            )
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(20.dp))
-
-            val groups = userQuotaSummary?.groups ?: emptyList()
-            if (groups.isNotEmpty()) {
-                groups.forEach { group ->
-                    SettingsSectionTitleWithInfo(
-                        title = group.displayName,
-                        info = group.description ?: ""
-                    )
-                    SettingsCard {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
-                            group.buckets.forEachIndexed { idx, bucket ->
-                                if (idx > 0) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                                }
-                                CircularQuotaRow(
-                                    label = bucket.displayName,
-                                    refreshText = bucket.description,
-                                    percentage = bucket.percentage,
-                                    disabled = bucket.disabled
+            if (!isKeyMode) {
+                SettingsSectionTitle(title = stringResource(R.string.settings_section_model_credits))
+                SettingsCard {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_enable_ai_credit_overages_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_enable_ai_credit_overages_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 16.sp
                                 )
                             }
+                            Switch(
+                                checked = enableCreditOverages,
+                                onCheckedChange = { viewModel.setEnableCreditOverages(context, it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = AntigravityBlue
+                                )
+                            )
                         }
+                    }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+            }
+            if (!isKeyMode) {
+                val groups = userQuotaSummary?.groups ?: emptyList()
+                if (groups.isNotEmpty()) {
+                    groups.forEach { group ->
+                        SettingsSectionTitleWithInfo(
+                            title = group.displayName,
+                            info = group.description ?: ""
+                        )
+                        SettingsCard {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)) {
+                                group.buckets.forEachIndexed { idx, bucket ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                                    }
+                                    CircularQuotaRow(
+                                        label = bucket.displayName,
+                                        refreshText = bucket.description,
+                                        percentage = bucket.percentage,
+                                        disabled = bucket.disabled
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
+                } else if (!isQuotaLoading && quotaErrorMessage == null) {
+                    SettingsCard {
+                        Text(
+                            text = stringResource(R.string.settings_no_quota_info),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
                     }
                     Spacer(modifier = Modifier.height(20.dp))
                 }
-            } else if (!isQuotaLoading && quotaErrorMessage == null) {
-                SettingsCard {
-                    Text(
-                        text = stringResource(R.string.settings_no_quota_info),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(20.dp))
             }
 
             val availableModels = userQuotaSummary?.availableModels ?: emptyList()
@@ -2025,10 +2030,10 @@ fun ModelsAndUsageSettingsPage(
                                 avail.matches(cli.cliId) ||
                                 avail.matches(cli.displayName)
                             }
-                            val pct = matchingAvail?.percentage
+                            val pct = if (isKeyMode) null else (matchingAvail?.percentage
                                 ?: getModelQuotaPercentage(cli.cliId, userQuotaSummary).first
-                                ?: getModelQuotaPercentage(cli.displayName, userQuotaSummary).first
-                            val resetT = matchingAvail?.resetTime ?: run {
+                                ?: getModelQuotaPercentage(cli.displayName, userQuotaSummary).first)
+                            val resetT = if (isKeyMode) null else matchingAvail?.resetTime ?: run {
                                 val ownerGroup = userQuotaSummary?.groups?.firstOrNull { g ->
                                     g.modelIds.contains(cli.cliId) ||
                                     g.sharedModels.any { shared ->
@@ -2037,7 +2042,7 @@ fun ModelsAndUsageSettingsPage(
                                 }
                                 ownerGroup?.buckets?.firstOrNull()?.resetTime
                             }
-                            val availStatus = matchingAvail?.availability ?: ModelAvailability.AVAILABLE
+                            val availStatus = if (isKeyMode) ModelAvailability.AVAILABLE else matchingAvail?.availability ?: ModelAvailability.AVAILABLE
                             AvailableModelInfo(
                                 modelId = cli.cliId,
                                 displayName = cli.label.ifBlank { cli.displayName },

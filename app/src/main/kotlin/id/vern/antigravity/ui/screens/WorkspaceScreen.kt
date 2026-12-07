@@ -746,7 +746,7 @@ fun WorkspaceScreen(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
             userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context)) null else userQuotaSummary,
-            codeAssistTier = codeAssistTier,
+            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,
             onModelSelected = { model, thinking, cliId ->

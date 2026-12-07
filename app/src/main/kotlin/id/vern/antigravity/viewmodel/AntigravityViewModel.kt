@@ -79,8 +79,11 @@ import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -257,6 +260,9 @@ class AntigravityViewModel : ViewModel() {
     val isAuthenticating: StateFlow<Boolean> = authDelegate.isAuthenticating
     val authError: StateFlow<String?> = authDelegate.authError
     val showGoogleSignInDialog: StateFlow<Boolean> = authDelegate.showGoogleSignInDialog
+    private val _openApiKeySettings = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val openApiKeySettings: SharedFlow<Unit> = _openApiKeySettings.asSharedFlow()
+    fun requestOpenApiKeySettings() { _openApiKeySettings.tryEmit(Unit) }
     val pendingAuthUrl: StateFlow<String?> = authDelegate.pendingAuthUrl
     val userEmail: StateFlow<String?> = authDelegate.userEmail
     val userName: StateFlow<String> = authDelegate.userName
@@ -1748,11 +1754,16 @@ class AntigravityViewModel : ViewModel() {
         val isShellCommand = content.startsWith("!") || content.startsWith("$ ")
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
         if (!isShellCommand && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
-            authDelegate.showGoogleSignInDialog()
+            val keyMode = AuthModeStore.isGeminiKeyMode(context)
+            if (keyMode) {
+                requestOpenApiKeySettings()
+            } else {
+                authDelegate.showGoogleSignInDialog()
+            }
             val assistantMsg = ChatMessage(
                 id = UUID.randomUUID().toString(),
                 role = MessageRole.ASSISTANT,
-                content = context.getString(R.string.chat_auth_required_error),
+                content = context.getString(if (keyMode) R.string.chat_api_key_required_error else R.string.chat_auth_required_error),
                 status = MessageStatus.SENT,
                 thinking = null
             )

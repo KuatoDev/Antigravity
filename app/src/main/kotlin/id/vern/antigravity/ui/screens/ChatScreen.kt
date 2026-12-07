@@ -236,6 +236,13 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.openApiKeySettings.collect {
+            settingsInitialPage = SettingsPage.ACCOUNT
+            showSettingsBottomSheet = true
+        }
+    }
+
     LaunchedEffect(showSettingsBottomSheet) {
         onSettingsSheetVisibleChange?.invoke(showSettingsBottomSheet)
     }
@@ -1210,11 +1217,11 @@ fun ChatScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 scope.launch { drawerState.close() }
-                                if (userEmail == null) {
-                                    viewModel.startGoogleSignIn(context)
-                                } else {
+                                if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
                                     settingsInitialPage = SettingsPage.ACCOUNT
                                     showSettingsBottomSheet = true
+                                } else {
+                                    viewModel.startGoogleSignIn(context)
                                 }
                             }
                     ) {
@@ -1877,7 +1884,7 @@ fun ChatScreen(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
             userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context)) null else userQuotaSummary,
-            codeAssistTier = codeAssistTier,
+            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context)) null else codeAssistTier,
             cliModels = cliModels,
             modelsErrorMessage = quotaErrorMessage,
             onModelSelected = { model, thinking, cliId ->

@@ -280,6 +280,7 @@
     <string name="subagent_default_title">Subagent</string>
     <string name="chat_expand_collapse">Toggle expand</string>
     <string name="chat_auth_required_error">Error: Google authentication required. Please sign in via the Google account dialog to start interacting with the AI agent.</string>
+    <string name="chat_api_key_required_error">Error: A Gemini API key is required. Add your key in Settings → Account to start interacting with the AI agent.</string>
     <string name="chat_task_completed">Task completed</string>
     <string name="chat_step_execution_finished">Initial step completed: %s. Awaiting further instructions.</string>
     <string name="chat_inspection_finished">Inspection completed. Awaiting further instructions.</string>

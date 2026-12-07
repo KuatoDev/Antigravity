@@ -280,6 +280,7 @@
     <string name="subagent_default_title">Sub-agen</string>
     <string name="chat_expand_collapse">Beralih perluas</string>
     <string name="chat_auth_required_error">Error: Autentikasi Google diperlukan. Silakan login akun Google melalui dialog yang muncul untuk mulai berinteraksi dengan AI.</string>
+    <string name="chat_api_key_required_error">Error: Gemini API key diperlukan. Tambahkan key kamu di Pengaturan → Akun untuk mulai berinteraksi dengan AI.</string>
     <string name="chat_task_completed">Tugas selesai</string>
     <string name="chat_step_execution_finished">Pemeriksaan langkah awal selesai: %s. Silakan berikan instruksi lanjutan.</string>
     <string name="chat_inspection_finished">Pemeriksaan selesai. Silakan berikan instruksi lanjutan.</string>
