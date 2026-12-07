@@ -522,11 +522,26 @@ class AntigravityViewModel : ViewModel() {
                     // on every refresh. The probe keeps the base list:
                     // variant IDs are not valid Gemini API IDs.
                     val cliCatalog = AgyModelsService.fetchCliModels(context)
+                    // The ACP session catalog is the one source proven
+                    // to hold effort variants in key mode (the CLI
+                    // `models` query returns base API IDs there), so
+                    // merge its IDs in: reasoning variants are derived
+                    // even when the CLI query returns base IDs only.
+                    val sessionModels = AgyModelsService.sessionModelsFromIds(
+                        AgyModelsService.getSessionModelIds(context)
+                    )
                     val catalogWithVariants = geminiResult.models +
-                        AgyModelsService.deriveKeyModeVariants(geminiResult.models, cliCatalog.models)
+                        AgyModelsService.deriveKeyModeVariants(
+                            geminiResult.models, cliCatalog.models + sessionModels
+                        )
                     mutableCliModels.value = catalogWithVariants
+                    // Persist the merged catalog (base models plus
+                    // their variants), so the picker offers reasoning
+                    // from app start instead of only after a refresh
+                    // that derives them. The probe still uses the base
+                    // list passed below.
                     prefs.edit()
-                        .putString(KEY_GEMINI_MODELS_JSON, AgyModelsService.encodeCliModels(geminiResult.models))
+                        .putString(KEY_GEMINI_MODELS_JSON, AgyModelsService.encodeCliModels(catalogWithVariants))
                         .putLong(KEY_GEMINI_MODELS_FETCHED_AT, System.currentTimeMillis())
                         .apply()
                     reconcileSelectionWithCatalog(prefs, catalogWithVariants)
@@ -2171,6 +2186,18 @@ class AntigravityViewModel : ViewModel() {
             Regex("\"error_code\"\\s*:\\s*503").containsMatchIn(output)
     }
 
+    // True when the executor output carries a model-not-found (HTTP
+    // 404) signal: the model ID the turn used does not exist on the
+    // backend. Key mode only in the caller; an ACP turn may 404 on a
+    // variant ID, in which case the print fallback retries with the
+    // base ID instead of failing the turn.
+    private fun isLiveModelNotFound(output: String): Boolean {
+        if (output.isBlank()) return false
+        return output.contains("Error 404", ignoreCase = true) ||
+            output.contains("404 Not Found", ignoreCase = true) ||
+            Regex("\"error_code\"\\s*:\\s*404").containsMatchIn(output)
+    }
+
     private val executionWakeLock = WakeLockHolder()
     private val activeExecutionJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val executingConversations = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -2531,11 +2558,12 @@ class AntigravityViewModel : ViewModel() {
                     // stored bare base ID (from before the mapping, or
                     // a family with no picker choice yet) resolves to
                     // the variant for the chosen effort, or the catalog
-                    // default. This one resolved ID is used for both
-                    // the ACP session and the print fallback, so the
-                    // two paths never disagree. The probe keeps the
-                    // base ID (cliId above): variant IDs are not valid
-                    // Gemini API IDs.
+                    // default. The ACP session uses this resolved ID.
+                    // The print fallback uses the base ID instead (see
+                    // printCliId below): variant IDs do not exist on
+                    // the Gemini API, so sending one to print 404s.
+                    // The probe keeps the base ID (cliId above):
+                    // variant IDs are not valid Gemini API IDs.
                     val sendCliId = if (AuthModeStore.isGeminiKeyMode(context) && cliId.isNotBlank()) {
                         val resolved = AgyModelsService.resolveKeyModeModelId(
                             cliId,
@@ -2547,6 +2575,17 @@ class AntigravityViewModel : ViewModel() {
                         }
                         resolved
                     } else cliId
+                    // Key mode only: the model ID for the print path.
+                    // Print passes --model straight to the CLI/Gemini
+                    // API, where effort-variant IDs do not exist, so
+                    // print uses the base ID. OAuth is untouched: its
+                    // catalog IDs already work through the CLI session
+                    // path, so print keeps the same ID as ACP there.
+                    val printCliId = if (AuthModeStore.isGeminiKeyMode(context)) {
+                        AgyModelsService.baseIdOf(sendCliId)
+                    } else {
+                        sendCliId
+                    }
                     val priorCliSession = convIdToCliSessionId[convId]
 
                     addLog("Agent", "Turn started: prompt='${prompt.take(120)}', attachments=${attachments.size}, model='${sendCliId.ifEmpty { "default" }}'")
@@ -2605,7 +2644,20 @@ class AntigravityViewModel : ViewModel() {
                         args.add("stream-json")
                         if (sendCliId.isNotBlank()) {
                             args.add("--model")
-                            args.add(sendCliId)
+                            args.add(printCliId)
+                            // Key mode only: the print path loses the
+                            // effort encoded in the variant ID, so pass
+                            // the user's chosen effort through the
+                            // CLI's --effort flag (low|medium|high|
+                            // xhigh|max). A blank or unknown effort
+                            // leaves the flag off (CLI default).
+                            if (AuthModeStore.isGeminiKeyMode(context)) {
+                                val effortArg = thinkingBudget.value.trim().lowercase()
+                                if (effortArg in listOf("low", "medium", "high", "xhigh", "max")) {
+                                    args.add("--effort")
+                                    args.add(effortArg)
+                                }
+                            }
                         }
                         if (validWsDir != null) {
                             args.add("--add-dir")
@@ -3120,6 +3172,14 @@ class AntigravityViewModel : ViewModel() {
                             ).let { acpCode ->
                                 if (acpCode == EngineExecutor.ACP_UNAVAILABLE) {
                                     EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
+                                } else if (acpCode != 0 && AuthModeStore.isGeminiKeyMode(context) && isLiveModelNotFound(outputSb.toString())) {
+                                    // The ACP turn itself failed with a
+                                    // model-not-found: the variant ID does
+                                    // not exist on the backend. Retry once
+                                    // through print, which uses the base
+                                    // ID (see printCliId above).
+                                    addLog("Model", "ACP turn failed with model-not-found; retrying print with base model $printCliId")
+                                    EngineExecutor.executeAgy(context, args, workingDir = validWsDir, conversationId = convId, onOutputLine = onAgyLine)
                                 } else acpCode
                             }
                         } else {
@@ -3243,11 +3303,19 @@ class AntigravityViewModel : ViewModel() {
                     // A fallback turn whose model endpoint is
                     // unavailable (HTTP 503) must not dump the raw CLI
                     // error into the chat: show the clean message
-                    // instead. Key mode only, mirroring the live-429
+                    // instead, and record the 503 so Usage and the
+                    // picker show the overload label until the model
+                    // recovers. Key mode only, mirroring the live-429
                     // handling above.
-                    val liveUnavailable = exitCode != 0 && !authRequired && cliId.isNotBlank() &&
+                    val liveUnavailableEntry = if (exitCode != 0 && !authRequired && cliId.isNotBlank() &&
                         AuthModeStore.isGeminiKeyMode(context) && liveQuotaEntry == null &&
                         isLiveModelUnavailable(outputSb.toString())
+                    ) {
+                        val entry = GeminiModelProbeService.recordLiveUnavailable(context, liveModelBaseId, outputSb.toString())
+                        addLog("Model", "Live 503 recorded for $liveModelBaseId (retry ${entry.retrySeconds}s)")
+                        entry
+                    } else null
+                    val liveUnavailable = liveUnavailableEntry != null
                     val finalContent = if (exitCode != 0 && authRequired) {
                         context.getString(R.string.chat_auth_required_error)
                     } else if (liveQuotaEntry != null) {

@@ -6,6 +6,7 @@ import id.vern.antigravity.gateway.GatewayTokenStore
 import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
+import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.util.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1130,6 +1131,27 @@ object EngineExecutor {
                 put("conversation_id", activeSessionId)
             }.toString(), false)
 
+            // Key mode only: persist the session catalog's model IDs.
+            // The ACP session catalog is the one source proven to hold
+            // effort variants in key mode (the CLI `models` query
+            // returns base API IDs there); the picker derives its
+            // reasoning variants from these IDs. Persisted on every
+            // session, even one that later falls back to print, so the
+            // first turn bootstraps the variants.
+            if (AuthModeStore.isGeminiKeyMode(context)) {
+                val sessionModelIds = mutableListOf<String>()
+                val availArr = sessionResp.optJSONObject("result")?.optJSONObject("models")?.optJSONArray("availableModels")
+                if (availArr != null) {
+                    for (i in 0 until availArr.length()) {
+                        val id = availArr.optJSONObject(i)?.optString("modelId")?.trim().orEmpty()
+                        if (id.isNotEmpty()) sessionModelIds.add(id)
+                    }
+                }
+                if (sessionModelIds.isNotEmpty()) {
+                    AgyModelsService.persistSessionModelIds(context, sessionModelIds)
+                }
+            }
+
             // 3. Select model if specified, resolving against ACP availableModels
             if (!cliModelId.isNullOrBlank()) {
                 val sessionResult = sessionResp.optJSONObject("result")
@@ -1573,7 +1595,13 @@ object EngineExecutor {
         )
         if (!cliModelId.isNullOrBlank() && !cliModelId.contains("-tiered", ignoreCase = true)) {
             args.add("--model")
-            args.add(cliModelId)
+            // Key mode only: print passes --model straight to the
+            // CLI/Gemini API, where effort-variant IDs do not exist,
+            // so use the base ID here too. The --effort low flag
+            // above already carries the lightweight effort.
+            args.add(
+                if (AuthModeStore.isGeminiKeyMode(context)) AgyModelsService.baseIdOf(cliModelId) else cliModelId
+            )
         }
         args.add(prompt)
         return runIsolatedAgyArgs(

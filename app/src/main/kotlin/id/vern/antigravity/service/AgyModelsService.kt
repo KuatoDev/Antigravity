@@ -164,6 +164,56 @@ object AgyModelsService {
         return out
     }
 
+    // Key mode only: the ACP session catalog's model IDs, persisted so
+    // the picker can derive reasoning variants from them. The session
+    // catalog is the one source proven to hold effort variants in key
+    // mode (the CLI `models` query returns base API IDs there, so
+    // derivation from that query alone yields no variants). The IDs
+    // are written whenever an ACP session is established and read back
+    // on every catalog refresh.
+    private const val KEY_SESSION_MODEL_IDS_JSON = "ag_session_model_ids_json"
+
+    fun persistSessionModelIds(context: Context, ids: List<String>) {
+        if (ids.isEmpty()) return
+        val arr = JSONArray()
+        ids.distinct().forEach { arr.put(it) }
+        context.getSharedPreferences("antigravity_prefs", Context.MODE_PRIVATE)
+            .edit().putString(KEY_SESSION_MODEL_IDS_JSON, arr.toString()).apply()
+    }
+
+    fun getSessionModelIds(context: Context): List<String> {
+        val raw = context.getSharedPreferences("antigravity_prefs", Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_MODEL_IDS_JSON, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { id -> id.isNotEmpty() } }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    // Minimal catalog entries for session model IDs, for variant
+    // derivation: only the ID matters (the effort comes from its
+    // suffix); the display name is replaced by the base model's name
+    // during derivation.
+    fun sessionModelsFromIds(ids: List<String>): List<CliModel> {
+        return ids.mapNotNull { raw ->
+            val clean = cleanModelId(raw.trim())
+            if (clean.isBlank()) {
+                null
+            } else {
+                CliModel(
+                    cliId = clean,
+                    displayName = displayNameForId(clean),
+                    label = displayNameForId(clean),
+                    provider = "",
+                    effort = effortSuffixOf(clean) ?: ""
+                )
+            }
+        }
+    }
+
     // Key mode only: the single resolution from a selection to the
     // exact ACP catalog ID that must be sent. A stored variant ID is
     // sent as-is. A bare base ID resolves to the variant for the

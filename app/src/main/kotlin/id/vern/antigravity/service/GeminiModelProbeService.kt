@@ -44,11 +44,21 @@ data class ProbeEntry(
         return (probedAt + retry * 1000L - nowMs) / 1000L
     }
 
-    // A probe that failed without a verdict: timeout, 5xx, or a
-    // network error. A 429 is NOT a failure — the model is
-    // quota-limited, and its own row shows the recovery time.
+    // A probe that failed without a verdict: timeout or a network
+    // error, where the server never answered. A 429 is NOT a failure
+    // — the model is quota-limited, and its own row shows the
+    // recovery time. A 503 is NOT a failure either — the server
+    // answered "overloaded", a definitive state with its own label.
     fun isCheckFailed(): Boolean {
-        return verdict == ModelChatVerdict.UNKNOWN && httpCode != 429
+        return verdict == ModelChatVerdict.UNKNOWN && httpCode != 429 && httpCode != 503
+    }
+
+    // True when the probe reached the server and it answered that it
+    // is overloaded (HTTP 503). Unlike a timeout or network error,
+    // the server did answer, so the model is shown with an overload
+    // label instead of hidden.
+    fun isServerOverloaded(): Boolean {
+        return httpCode == 503
     }
 }
 
@@ -188,6 +198,27 @@ object GeminiModelProbeService {
             quotaWindow = quotaDetails?.window,
             quotaLimit = quotaDetails?.limit,
             quotaMetric = quotaDetails?.metric
+        )
+        val entries = readEntries(context)
+        val entry = entryFromOutcome(outcome, System.currentTimeMillis())
+        entries[modelId] = entry
+        writeEntries(context, entries)
+        logProbeOutcome(modelId, outcome)
+        entry
+    }
+
+    // Records a 503 the executor returned at send time, using the same
+    // shape as the 429 recording above: the server answered
+    // "overloaded", a definitive state (unlike a timeout, where the
+    // server never answered). The entry is UNKNOWN with httpCode 503,
+    // so Usage and the picker show the overload label until the model
+    // recovers, and the 60-minute re-probe rule still applies.
+    suspend fun recordLiveUnavailable(context: Context, modelId: String, errBody: String): ProbeEntry = withContext(Dispatchers.IO) {
+        val outcome = ProbeOutcome(
+            verdict = ModelChatVerdict.UNKNOWN,
+            httpCode = 503,
+            retrySeconds = parseRetryDelaySeconds(errBody),
+            reason = httpErrorReason(errBody, 503)
         )
         val entries = readEntries(context)
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
@@ -435,7 +466,10 @@ object GeminiModelProbeService {
                 ""
             }
             conn.disconnect()
-            val retrySeconds = if (code == 429) parseRetryDelaySeconds(errBody) else null
+            // A 503 may carry a RetryInfo delay too; parse it so the
+            // overload label can show when the model is back. Quota
+            // details stay 429-only: a 503 has no quota limit.
+            val retrySeconds = if (code == 429 || code == 503) parseRetryDelaySeconds(errBody) else null
             val quotaDetails = if (code == 429) parseQuotaDetails(errBody) else null
             val projectThrottled = if (code == 429) isProjectLevelQuotaFailure(errBody) else false
             val verdict = when {

@@ -397,17 +397,27 @@ fun ModelSelectorDialog(
                             lookupId?.let { probeEntries[it] }
                         } else null
                         val isProbeLimited = probeEntry?.httpCode == 429
-                        val isCardEnabled = isAvailableForAccount && !isProbeLimited
-                        val probeInfoText = if (isProbeLimited && probeEntry != null) {
-                            val limitText = probeEntry.quotaLimit?.let { limit ->
-                                val label = quotaLabel?.invoke(probeEntry)
-                                if (label != null) "$label · ${stringResource(R.string.model_quota_limit_value, limit)}" else null
-                            } ?: quotaLabel?.invoke(probeEntry)
+                        // A 503 is a definitive server state (the server
+                        // answered "overloaded"), so the family stays
+                        // visible but disabled with the overload label,
+                        // like a 429 — unlike a failed check, which
+                        // stays hidden.
+                        val isServerOverloaded = probeEntry?.isServerOverloaded() == true
+                        val isCardEnabled = isAvailableForAccount && !isProbeLimited && !isServerOverloaded
+                        val probeInfoText = if ((isProbeLimited || isServerOverloaded) && probeEntry != null) {
                             val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
                                 ?.takeIf { it > 0 }
                                 ?.let { formatRetryDuration?.invoke(it) }
                                 ?.let { stringResource(R.string.model_available_again_in, it) }
-                            listOfNotNull(limitText, recoveryText).joinToString(" · ").takeIf { it.isNotBlank() }
+                            if (isServerOverloaded) {
+                                listOfNotNull(stringResource(R.string.model_server_overloaded), recoveryText).joinToString(" · ").takeIf { it.isNotBlank() }
+                            } else {
+                                val limitText = probeEntry.quotaLimit?.let { limit ->
+                                    val label = quotaLabel?.invoke(probeEntry)
+                                    if (label != null) "$label · ${stringResource(R.string.model_quota_limit_value, limit)}" else null
+                                } ?: quotaLabel?.invoke(probeEntry)
+                                listOfNotNull(limitText, recoveryText).joinToString(" · ").takeIf { it.isNotBlank() }
+                            }
                         } else null
 
                         Card(
@@ -425,7 +435,7 @@ fun ModelSelectorDialog(
                                 .clickable {
                                     if (isCardEnabled) {
                                         onModelSelected(model.id, selectedThinking, model.cliIdFor(selectedThinking))
-                                    } else if (isProbeLimited) {
+                                    } else if (isProbeLimited || isServerOverloaded) {
                                         Toast.makeText(
                                             context,
                                             probeInfoText ?: context.getString(R.string.model_toast_not_available, model.name),

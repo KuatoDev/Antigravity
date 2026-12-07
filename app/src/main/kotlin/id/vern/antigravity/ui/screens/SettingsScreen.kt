@@ -2208,6 +2208,19 @@ fun ModelsAndUsageSettingsPage(
                                                 ?.let { stringResource(R.string.model_available_again_in, it) }
                                             statusText = listOfNotNull(limitText, recoveryText).joinToString(" · ")
                                             statusColor = MaterialTheme.colorScheme.error
+                                        } else if (probeEntry != null && probeEntry.isServerOverloaded()) {
+                                            // A 503 is a definitive server state (the
+                                            // server answered "overloaded"), so the
+                                            // row stays visible with the overload label
+                                            // and the recovery time when the response
+                                            // carried one — unlike a failed check,
+                                            // which is hidden.
+                                            val recoveryText = probeEntry.remainingRetrySeconds(System.currentTimeMillis())
+                                                ?.takeIf { it > 0 }
+                                                ?.let { viewModel.formatRetryDuration(context, it) }
+                                                ?.let { stringResource(R.string.model_available_again_in, it) }
+                                            statusText = listOfNotNull(stringResource(R.string.model_server_overloaded), recoveryText).joinToString(" · ")
+                                            statusColor = MaterialTheme.colorScheme.error
                                         } else if (probeEntry?.verdict == ModelChatVerdict.CHAT) {
                                             statusText = stringResource(R.string.status_model_available)
                                             statusColor = AntigravityGreen
