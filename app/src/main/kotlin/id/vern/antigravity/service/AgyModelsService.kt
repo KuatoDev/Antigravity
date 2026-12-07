@@ -3,6 +3,7 @@ package id.vern.antigravity.service
 import android.content.Context
 import android.util.Log
 import id.vern.antigravity.executor.EngineExecutor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -255,13 +256,18 @@ object AgyModelsService {
         val stderrLines = Collections.synchronizedList(mutableListOf<String>())
         val exit = try {
             withTimeoutOrNull(QUERY_TIMEOUT_MS) {
-                EngineExecutor.executeAgy(context, args) { line, isError ->
+                // ENG-T-04: the query runs under its own process key, so a
+                // timeout kills only this query process, never a chat turn
+                // that may have started meanwhile.
+                EngineExecutor.executeAgy(context, args, conversationId = EngineExecutor.MODEL_QUERY_PROCESS_KEY) { line, isError ->
                     if (isError) stderrLines.add(line) else stdout.appendLine(line)
                 }
             } ?: run {
-                EngineExecutor.stopAgyProcess()
+                EngineExecutor.stopAgyProcess(EngineExecutor.MODEL_QUERY_PROCESS_KEY)
                 -2
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "CLI model query failed to launch: ${e.message}")
             return QueryOutcome(-1, "", e.message ?: "launch-failed")

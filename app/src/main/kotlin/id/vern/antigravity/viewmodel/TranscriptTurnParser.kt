@@ -23,11 +23,30 @@ data class ParsedTranscriptTurn(
 
 object TranscriptTurnParser {
     val transcriptFileCache = ConcurrentHashMap<String, File>()
+    // ENG-R-13: the cache is one entry per conversation and was never
+    // evicted. Bound it; entries are cheap to rediscover by scanning.
+    private const val MAX_TRANSCRIPT_CACHE_ENTRIES = 32
+
+    private fun cacheTranscriptFile(cliConvId: String, file: File) {
+        if (transcriptFileCache.size >= MAX_TRANSCRIPT_CACHE_ENTRIES) {
+            transcriptFileCache.clear()
+        }
+        transcriptFileCache[cliConvId] = file
+    }
 
     fun findActiveTranscriptFile(context: Context, cliConvId: String?): File? {
         if (!cliConvId.isNullOrBlank()) {
             transcriptFileCache[cliConvId]?.let { cached ->
-                if (cached.exists() && cached.isFile && cached.length() > 0) return cached
+                // A cached entry must actually belong to this conversation:
+                // the pre-fix fallback could have stored another
+                // conversation's transcript under this id. Drop stale or
+                // foreign entries instead of trusting them.
+                if (cached.exists() && cached.isFile && cached.length() > 0 &&
+                    cached.absolutePath.contains("/$cliConvId/")
+                ) {
+                    return cached
+                }
+                transcriptFileCache.remove(cliConvId)
             }
         }
         val filesDir = context.filesDir
@@ -52,10 +71,15 @@ object TranscriptTurnParser {
             for (baseDir in candidateBaseDirs) {
                 val f = File(baseDir, "$cliConvId/.system_generated/logs/transcript.jsonl")
                 if (f.exists() && f.isFile && f.length() > 0) {
-                    transcriptFileCache[cliConvId] = f
+                    cacheTranscriptFile(cliConvId, f)
                     return f
                 }
             }
+            // ENG-T-06: no transcript for this conversation (CLI has not
+            // flushed it yet, or the brain dir differs). Return null
+            // instead of falling back to the newest transcript of some
+            // other conversation and caching it under this id.
+            return null
         }
 
         var newestFile: File? = null
@@ -76,9 +100,8 @@ object TranscriptTurnParser {
                 }
             }
         }
-        if (newestFile != null && !cliConvId.isNullOrBlank()) {
-            transcriptFileCache[cliConvId] = newestFile
-        }
+        // Newest-file fallback only applies when no conversation id was
+        // given; it is never cached under an id it does not belong to.
         return newestFile
     }
 
@@ -97,7 +120,14 @@ object TranscriptTurnParser {
         while (keys.hasNext()) {
             val k = keys.next()
             val v = params.optString(k).trim().removeSurrounding("\"").removeSurrounding("'")
-            if (v.isNotEmpty() && (v.contains('/') || v.contains('.')) && !v.contains('\n') && v.length < 250) {
+            // ENG-R-14: the old heuristic accepted any value containing '/'
+            // or '.' (command snippets, prose). Only accept something that
+            // looks like a path: it has a separator, no whitespace, and no
+            // shell metacharacters.
+            if (v.isNotEmpty() && v.contains('/') && v.length < 250 &&
+                v.none { it.isWhitespace() } &&
+                v.none { it == '|' || it == '&' || it == ';' || it == '$' || it == '`' || it == '>' || it == '<' }
+            ) {
                 return v
             }
         }
@@ -120,13 +150,13 @@ object TranscriptTurnParser {
         }
     }
 
-    private fun computeNextStepDurationSec(lines: List<String>, currentIndex: Int, currTimestampMs: Long): Int? {
+    // ENG-S-11: timestamps are parsed once per line up front, so finding
+    // the next step's duration is a cheap scan over longs instead of
+    // re-parsing a JSONObject for every following line (O(n^2) parses).
+    private fun computeNextStepDurationSec(timestampsMs: LongArray, currentIndex: Int, currTimestampMs: Long): Int? {
         if (currTimestampMs <= 0L) return null
-        for (j in (currentIndex + 1) until lines.size) {
-            val nextLine = lines[j]
-            if (nextLine.isBlank()) continue
-            val nextObj = try { JSONObject(nextLine) } catch (_: Throwable) { continue }
-            val nextMs = parseIsoTimestamp(nextObj.optString("created_at"))
+        for (j in (currentIndex + 1) until timestampsMs.size) {
+            val nextMs = timestampsMs[j]
             if (nextMs > currTimestampMs) {
                 val diffSec = ((nextMs - currTimestampMs) / 1000L).toInt()
                 return if (diffSec in 1..600) diffSec else null
@@ -135,22 +165,39 @@ object TranscriptTurnParser {
         return null
     }
 
+    private fun timestampsOf(lines: List<String>): LongArray {
+        return LongArray(lines.size) { idx ->
+            try {
+                parseIsoTimestamp(JSONObject(lines[idx]).optString("created_at"))
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+    }
+
+    // ENG-S-11: shared tail reader (512 KB cap, same as
+    // readTranscriptTurnLines) so a multi-MB transcript is never loaded
+    // whole into memory.
+    private fun readTailLines(file: File, maxTailBytes: Long): List<String> {
+        val length = file.length()
+        return if (length <= maxTailBytes) {
+            file.readLines()
+        } else {
+            RandomAccessFile(file, "r").use { raf ->
+                val seekPos = length - maxTailBytes
+                raf.seek(seekPos)
+                val buffer = ByteArray(maxTailBytes.toInt())
+                raf.readFully(buffer)
+                val chunk = String(buffer, StandardCharsets.UTF_8)
+                val split = chunk.lines()
+                if (split.size > 1) split.subList(1, split.size) else split
+            }
+        }
+    }
+
     fun readTranscriptTurnLines(file: File, maxTailBytes: Long = 512 * 1024L): List<String> {
         return try {
-            val length = file.length()
-            val rawLines: List<String> = if (length <= maxTailBytes) {
-                file.readLines()
-            } else {
-                RandomAccessFile(file, "r").use { raf ->
-                    val seekPos = length - maxTailBytes
-                    raf.seek(seekPos)
-                    val buffer = ByteArray(maxTailBytes.toInt())
-                    raf.readFully(buffer)
-                    val chunk = String(buffer, StandardCharsets.UTF_8)
-                    val split = chunk.lines()
-                    if (split.size > 1) split.subList(1, split.size) else split
-                }
-            }
+            val rawLines: List<String> = readTailLines(file, maxTailBytes)
 
             var lastUserIdx = -1
             for (i in rawLines.indices) {
@@ -180,6 +227,7 @@ object TranscriptTurnParser {
         return try {
             val turnLines = readTranscriptTurnLines(transcriptFile)
             if (turnLines.isEmpty()) return ParsedTranscriptTurn()
+            val turnTimestamps = timestampsOf(turnLines)
 
             val steps = mutableListOf<AgentExecutionStep>()
             val thoughts = mutableListOf<String>()
@@ -205,7 +253,7 @@ object TranscriptTurnParser {
                         if (!thoughts.contains(thinking)) {
                             thoughts.add(thinking)
                         }
-                        val durationSec = computeNextStepDurationSec(turnLines, i, currTimestampMs)
+                        val durationSec = computeNextStepDurationSec(turnTimestamps, i, currTimestampMs)
                             ?: if (prevTimestampMs > 0L && currTimestampMs > prevTimestampMs) {
                                 ((currTimestampMs - prevTimestampMs) / 1000).toInt().coerceIn(1, 600)
                             } else null
@@ -352,8 +400,12 @@ object TranscriptTurnParser {
     fun parseTranscriptToMessages(context: Context, cliConvId: String?): List<ChatMessage> {
         val transcriptFile = findActiveTranscriptFile(context, cliConvId) ?: return emptyList()
         return try {
-            val lines = transcriptFile.readLines().filter { it.isNotBlank() }
+            // ENG-S-11: tail-read with the same 512 KB cap as
+            // readTranscriptTurnLines; a long session's transcript is
+            // never loaded whole. Turns older than the tail are dropped.
+            val lines = readTailLines(transcriptFile, 512 * 1024L).filter { it.isNotBlank() }
             if (lines.isEmpty()) return emptyList()
+            val timestamps = timestampsOf(lines)
 
             val messages = mutableListOf<ChatMessage>()
             var currentAssistantSteps = mutableListOf<AgentExecutionStep>()
@@ -433,7 +485,7 @@ object TranscriptTurnParser {
                     if (thinking.isNotEmpty()) {
                         if (currentThinking.isNotEmpty()) currentThinking.append("\n\n")
                         currentThinking.append(thinking)
-                        val durationSec = computeNextStepDurationSec(lines, i, timestamp)
+                        val durationSec = computeNextStepDurationSec(timestamps, i, timestamp)
                         currentAssistantSteps.add(
                             AgentExecutionStep(
                                 id = "step_${i}_thought",

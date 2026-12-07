@@ -7,7 +7,10 @@ import id.vern.antigravity.install.BootstrapInstaller
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.util.AppLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -15,6 +18,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,11 +27,22 @@ object EngineExecutor {
 
     const val ACP_UNAVAILABLE = -42
 
+    // ENG-T-01: absolute deadline for one ACP turn, plus a stall watchdog
+    // (no line at all from the CLI). A turn that exceeds either is ended
+    // with a clear error instead of hanging forever.
+    private const val ACP_TURN_TIMEOUT_MS = 30L * 60L * 1000L
+    private const val ACP_STALL_TIMEOUT_MS = 10L * 60L * 1000L
+    // ENG-R-02: bound for the text accumulated per ACP turn (thought +
+    // response). A pathological turn no longer grows memory without limit.
+    private const val MAX_ACP_TEXT_CHARS = 2_000_000
+
     @Volatile
     private var isEnvironmentHealed = false
 
     @Volatile
     private var isGitPermissionsSet = false
+
+    private val healLock = Any()
 
     fun invalidateEnvironment() {
         isEnvironmentHealed = false
@@ -142,39 +158,73 @@ object EngineExecutor {
             env["AGY_APPLICATION_ID"] = context.packageName
             env["APPLICATION_ID"] = context.packageName
             env["ANTIGRAVITY_APP_DATA_DIR"] = File(homeDir, ".gemini/antigravity-cli").apply { mkdirs() }.absolutePath
-            env["AGY_GATEWAY_TOKEN"] = GatewayTokenStore.getToken(context)
-            if (AuthModeStore.isGeminiKeyMode(context)) {
-                val geminiApiKey = AuthModeStore.getGeminiApiKey(context)
-                if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
-            }
+            // SEC-S-6: no secrets on the general shell path. This runs
+            // arbitrary agent/user shell commands, and anything in the
+            // environment (e.g. `printenv`) would print the Gemini API key
+            // and the gateway token into command output/logs. CLI processes
+            // that need them (executeAgy, executeAgyAcpTurn,
+            // runIsolatedAgyArgs) still inject them into their own env.
 
             val process = pb.start()
+            // ENG-T-03: cancelling the terminal job must kill the shell
+            // process too; a blocking waitFor() is not a suspension point.
+            currentCoroutineContext()[Job]?.invokeOnCompletion {
+                try { process.destroy() } catch (_: Exception) {}
+            }
 
             val stdoutThread = Thread {
                 streamOutput(process.inputStream, false, onOutput)
-            }
+            }.apply { isDaemon = true }
 
             val stderrThread = Thread {
                 streamOutput(process.errorStream, true, onOutput)
-            }
+            }.apply { isDaemon = true }
 
             stdoutThread.start()
             stderrThread.start()
 
-            val exitCode = try {
-                process.waitFor()
+            // ENG-T-02: same bounded wait as streamProcess (was an
+            // unbounded waitFor() that could hang the IO thread forever).
+            val finished = try {
+                process.waitFor(STREAM_PROCESS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
             } finally {
                 try { process.outputStream.close() } catch (e: Exception) {}
             }
-            stdoutThread.join(1000)
-            stderrThread.join(1000)
+            val exitCode = if (finished) {
+                try { process.exitValue() } catch (e: Exception) { -1 }
+            } else {
+                try { process.destroy() } catch (e: Exception) {}
+                val exited = try {
+                    process.waitFor(5, TimeUnit.SECONDS)
+                } catch (e: Exception) {
+                    false
+                }
+                if (!exited) {
+                    try { process.destroyForcibly() } catch (e: Exception) {}
+                }
+                onOutput("Process timed out after ${STREAM_PROCESS_TIMEOUT_MS / 60000} minutes and was terminated", true, false)
+                -1
+            }
+            // ENG-R-06: give the readers time to drain trailing output
+            // before returning the exit code.
+            try { stdoutThread.join(5000) } catch (e: Exception) {}
+            try { stderrThread.join(5000) } catch (e: Exception) {}
             exitCode
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             onOutput("Execution error: ${e.message}", true, false)
             -1
         }
     }
 
+    // ENG-R-05: bulk reads (CharArray) instead of one read() call per
+    // character, with the same \r-progress / \n-line semantics. A failed
+    // stream is logged instead of silently truncating the output.
     private fun streamOutput(
         inputStream: java.io.InputStream,
         isError: Boolean,
@@ -183,39 +233,47 @@ object EngineExecutor {
         try {
             val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 8192)
             val buffer = StringBuilder()
-            var ch: Int
-            while (reader.read().also { ch = it } != -1) {
-                val c = ch.toChar()
-                if (c == '\r') {
-                    if (reader.ready()) {
-                        reader.mark(1)
-                        val next = reader.read()
-                        if (next == '\n'.code) {
+            val chunk = CharArray(8192)
+            // A '\r' emits the buffered text as a progress update; a '\n'
+            // immediately after it belongs to the same line ending and is
+            // skipped, even when the two land in different chunks.
+            var skipNextLf = false
+            while (true) {
+                val read = reader.read(chunk)
+                if (read == -1) break
+                for (i in 0 until read) {
+                    val c = chunk[i]
+                    when {
+                        c == '\r' -> {
+                            val line = buffer.toString()
+                            buffer.clear()
+                            if (line.isNotEmpty()) {
+                                onOutput(line, isError, true)
+                            }
+                            skipNextLf = true
+                        }
+                        c == '\n' -> {
+                            if (skipNextLf) {
+                                skipNextLf = false
+                                continue
+                            }
                             val line = buffer.toString()
                             buffer.clear()
                             onOutput(line, isError, false)
-                            continue
-                        } else if (next != -1) {
-                            reader.reset()
+                        }
+                        else -> {
+                            skipNextLf = false
+                            buffer.append(c)
                         }
                     }
-                    val line = buffer.toString()
-                    buffer.clear()
-                    if (line.isNotEmpty()) {
-                        onOutput(line, isError, true)
-                    }
-                } else if (c == '\n') {
-                    val line = buffer.toString()
-                    buffer.clear()
-                    onOutput(line, isError, false)
-                } else {
-                    buffer.append(c)
                 }
             }
             if (buffer.isNotEmpty()) {
                 onOutput(buffer.toString(), isError, false)
             }
-        } catch (e: Exception) {}
+        } catch (e: Exception) {
+            AppLogger.e("EngineExecutor", "streamOutput failed: ${e.message}")
+        }
     }
 
     suspend fun executeAgy(
@@ -354,6 +412,8 @@ object EngineExecutor {
                 }
 
                 streamProcess(pb, conversationId, onOutputLine)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onOutputLine("Direct engine execution failed: ${e.message}", true)
                 -1
@@ -412,6 +472,8 @@ object EngineExecutor {
                     if (geminiApiKey.isNotBlank()) env["GEMINI_API_KEY"] = geminiApiKey
                 }
                 streamProcess(pb, conversationId, onOutputLine)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onOutputLine("Engine wrapper execution failed: ${e.message}", true)
                 -1
@@ -422,7 +484,10 @@ object EngineExecutor {
         -1
     }
 
-    private const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
+    const val DEFAULT_PROCESS_KEY = "defaultProcessKey"
+    // ENG-T-04: model queries run under their own key, so a query timeout
+    // kills only the query process, never a chat turn.
+    const val MODEL_QUERY_PROCESS_KEY = "modelQueryProcess"
     private const val STREAM_PROCESS_TIMEOUT_MS = 30L * 60L * 1000L
     private val activeAgyProcesses = java.util.concurrent.ConcurrentHashMap<String, Process>()
 
@@ -449,11 +514,28 @@ object EngineExecutor {
         }
     }
 
-    fun writeToAgyStdin(input: String, conversationId: String? = null): Boolean {
+    // ENG-S-03: without an explicit conversationId, input goes to the
+    // default process only. It used to fall back to an arbitrary entry of
+    // the process map, so terminal keystrokes could land in a chat turn or
+    // a model query. The single-process fallback stays for callers that
+    // genuinely mean "the one active engine" (e.g. submitting an OAuth
+    // code) and is unambiguous then; with several processes running it
+    // refuses instead of guessing. Callers that must never guess (AGY
+    // terminal) pass allowFallbackToSingleProcess = false.
+    fun writeToAgyStdin(
+        input: String,
+        conversationId: String? = null,
+        allowFallbackToSingleProcess: Boolean = true
+    ): Boolean {
         val p = if (conversationId != null) {
             activeAgyProcesses[conversationId]
         } else {
-            activeAgyProcesses[DEFAULT_PROCESS_KEY] ?: activeAgyProcesses.values.firstOrNull()
+            activeAgyProcesses[DEFAULT_PROCESS_KEY]
+                ?: if (allowFallbackToSingleProcess && activeAgyProcesses.size == 1) {
+                    activeAgyProcesses.values.firstOrNull()
+                } else {
+                    null
+                }
         } ?: return false
         return try {
             p.outputStream.write((input.trim() + "\n").toByteArray(Charsets.UTF_8))
@@ -464,7 +546,7 @@ object EngineExecutor {
         }
     }
 
-    private fun streamProcess(
+    private suspend fun streamProcess(
         pb: ProcessBuilder,
         conversationId: String = DEFAULT_PROCESS_KEY,
         onOutputLine: (String, Boolean) -> Unit
@@ -475,7 +557,18 @@ object EngineExecutor {
             onOutputLine("Failed to launch process: ${e.message}", true)
             return -1
         }
+        // ENG-S-02: never orphan a previous process under the same key.
+        activeAgyProcesses.remove(conversationId)?.let { old ->
+            if (old !== process && old.isAlive) {
+                try { old.destroyForcibly() } catch (e: Exception) {}
+            }
+        }
         activeAgyProcesses[conversationId] = process
+        // ENG-T-03/ENG-T-04: a cancelled caller (timeout or stop) must kill
+        // the process; a blocking waitFor() alone never notices it.
+        currentCoroutineContext()[Job]?.invokeOnCompletion {
+            try { process.destroy() } catch (e: Exception) {}
+        }
 
         try {
             val stdoutThread = Thread {
@@ -487,7 +580,7 @@ object EngineExecutor {
                         }
                     }
                 } catch (e: Exception) {}
-            }
+            }.apply { isDaemon = true }
 
             val stderrThread = Thread {
                 try {
@@ -498,13 +591,15 @@ object EngineExecutor {
                         }
                     }
                 } catch (e: Exception) {}
-            }
+            }.apply { isDaemon = true }
 
             stdoutThread.start()
             stderrThread.start()
 
             val finished = try {
                 process.waitFor(STREAM_PROCESS_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 false
             } finally {
@@ -527,8 +622,10 @@ object EngineExecutor {
                 -1
             }
 
-            try { stdoutThread.join(1000) } catch (e: Exception) {}
-            try { stderrThread.join(1000) } catch (e: Exception) {}
+            // ENG-R-06: give the readers time to drain trailing output
+            // before returning the exit code.
+            try { stdoutThread.join(5000) } catch (e: Exception) {}
+            try { stderrThread.join(5000) } catch (e: Exception) {}
             return exitCode
         } finally {
             activeAgyProcesses.remove(conversationId, process)
@@ -537,7 +634,6 @@ object EngineExecutor {
 
     private fun resolveAcpModelCandidates(
         requestedModelId: String,
-        thinkingEffort: String?,
         sessionResult: JSONObject?
     ): List<String> {
         val raw = requestedModelId.trim()
@@ -582,6 +678,12 @@ object EngineExecutor {
         return listOf(raw)
     }
 
+    // NOTE (ENG-R-03): the `thinkingEffort` parameter of executeAgyAcpTurn
+    // is kept only for API compatibility with its callers and is
+    // intentionally ignored here. Reasoning is bound to the model itself
+    // (decision of 6 Dec 2026): effort variants are separate entries in
+    // the CLI model catalog, so no effort value is ever passed to, or
+    // derived for, the ACP session.
     suspend fun executeAgyAcpTurn(
         context: Context,
         prompt: String,
@@ -735,7 +837,19 @@ object EngineExecutor {
         } catch (_: Exception) {
             return@withContext ACP_UNAVAILABLE
         }
+        // ENG-S-02: never orphan a previous turn process under this key.
+        activeAgyProcesses.remove(conversationId)?.let { old ->
+            if (old !== process && old.isAlive) {
+                try { old.destroyForcibly() } catch (_: Exception) {}
+            }
+        }
         activeAgyProcesses[conversationId] = process
+        // ENG-T-01/ENG-T-03: cancelling the turn (stop button / timeout)
+        // must kill the CLI process; the read loop below polls a queue, so
+        // destroying the process ends it via EOF instead of hanging.
+        currentCoroutineContext()[Job]?.invokeOnCompletion {
+            try { process.destroy() } catch (_: Exception) {}
+        }
 
         val stderrThread = Thread {
             try {
@@ -746,13 +860,23 @@ object EngineExecutor {
                     }
                 }
             } catch (_: Exception) {}
-        }
+        }.apply { isDaemon = true }
         stderrThread.start()
 
         var activeSessionId = ""
         val thoughtSb = StringBuilder()
         var thoughtStartMs = 0L
         val responseSb = StringBuilder()
+        // ENG-R-17: chunks that arrive before the prompt is sent must not
+        // leak into the turn result.
+        var promptSent = false
+        // ENG-T-01: absolute deadline for the whole turn, stall watchdog,
+        // and the queue feeding readUntilResponse (see below).
+        val acpTurnJob = currentCoroutineContext()[Job]
+        val acpTurnDeadlineMs = System.currentTimeMillis() + ACP_TURN_TIMEOUT_MS
+        var acpLastLineMs = System.currentTimeMillis()
+        val acpLineQueue = LinkedBlockingQueue<Any>()
+        val acpEof = Any()
 
         fun flushThoughtDone() {
             if (thoughtSb.isEmpty()) return
@@ -812,6 +936,28 @@ object EngineExecutor {
         return@withContext try {
             val writer = BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8))
             val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+            // ENG-T-01: a dedicated reader thread feeds a queue, so the
+            // turn thread never blocks forever in readLine(). When the
+            // process dies (or is destroyed on cancel/timeout) the stream
+            // closes and the EOF sentinel ends any pending wait.
+            val acpReaderThread = Thread {
+                try {
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        acpLineQueue.put(line!!)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    acpLineQueue.put(acpEof)
+                }
+            }.apply { isDaemon = true }
+            acpReaderThread.start()
+
+            fun appendCapped(sb: StringBuilder, chunk: String) {
+                if (sb.length >= MAX_ACP_TEXT_CHARS) return
+                val remaining = MAX_ACP_TEXT_CHARS - sb.length
+                sb.append(if (chunk.length > remaining) chunk.substring(0, remaining) else chunk)
+            }
 
             fun sendRpc(id: Int, method: String, params: JSONObject) {
                 val req = JSONObject().apply {
@@ -826,9 +972,33 @@ object EngineExecutor {
             }
 
             fun readUntilResponse(expectedId: Int): JSONObject? {
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim().orEmpty()
+                while (true) {
+                    if (acpTurnJob?.isActive == false) {
+                        throw CancellationException("ACP turn cancelled")
+                    }
+                    val now = System.currentTimeMillis()
+                    if (now >= acpTurnDeadlineMs) {
+                        onOutputLine("ACP response timed out after ${ACP_TURN_TIMEOUT_MS / 60000} minutes", true)
+                        return null
+                    }
+                    if (now >= acpLastLineMs + ACP_STALL_TIMEOUT_MS) {
+                        onOutputLine("ACP stalled: no update from the CLI for ${ACP_STALL_TIMEOUT_MS / 60000} minutes", true)
+                        return null
+                    }
+                    // Short slices keep the deadline / stall / cancellation
+                    // checks above responsive.
+                    val waitMs = minOf(acpTurnDeadlineMs - now, acpLastLineMs + ACP_STALL_TIMEOUT_MS - now, 1000L)
+                    val polled = try {
+                        acpLineQueue.poll(waitMs, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        null
+                    }
+                    if (polled == null) continue
+                    if (polled === acpEof) return null
+                    // Any line at all proves the CLI is alive.
+                    acpLastLineMs = System.currentTimeMillis()
+                    val line = polled as String
+                    val trimmed = line.trim()
                     if (!trimmed.startsWith("{")) continue
                     val msg = try { JSONObject(trimmed) } catch (_: Exception) { continue }
                     val method = msg.optString("method")
@@ -839,12 +1009,16 @@ object EngineExecutor {
                                 val chunk = upd.optJSONObject("content")?.optString("text", "") ?: ""
                                 if (chunk.isNotEmpty()) {
                                     if (thoughtStartMs == 0L) thoughtStartMs = System.currentTimeMillis()
-                                    thoughtSb.append(chunk)
+                                    appendCapped(thoughtSb, chunk)
                                     val durSec = ((System.currentTimeMillis() - thoughtStartMs) / 1000L).toInt().coerceAtLeast(1)
+                                    // ENG-R-01: send only the delta. The
+                                    // full text used to be re-sent with every
+                                    // chunk (O(n^2) JSON); the consumer
+                                    // accumulates text_delta, and the DONE
+                                    // event below still carries the full text.
                                     val stepObj = JSONObject().apply {
                                         put("step_type", "thought")
                                         put("state", "ACTIVE")
-                                        put("text", thoughtSb.toString())
                                         put("text_delta", chunk)
                                         put("duration_seconds", durSec)
                                     }
@@ -887,7 +1061,9 @@ object EngineExecutor {
                                 flushThoughtDone()
                                 val chunk = upd.optJSONObject("content")?.optString("text", "") ?: ""
                                 if (chunk.isNotEmpty()) {
-                                    responseSb.append(chunk)
+                                    // ENG-R-17: only accumulate once the
+                                    // prompt was actually sent.
+                                    if (promptSent) appendCapped(responseSb, chunk)
                                     val stepObj = JSONObject().apply {
                                         put("step_type", "agent_response")
                                         put("state", "ACTIVE")
@@ -906,7 +1082,6 @@ object EngineExecutor {
                         return msg
                     }
                 }
-                return null
             }
 
             // 1. Initialize ACP session
@@ -958,7 +1133,7 @@ object EngineExecutor {
             // 3. Select model if specified, resolving against ACP availableModels
             if (!cliModelId.isNullOrBlank()) {
                 val sessionResult = sessionResp.optJSONObject("result")
-                val candidates = resolveAcpModelCandidates(cliModelId, thinkingEffort, sessionResult)
+                val candidates = resolveAcpModelCandidates(cliModelId, sessionResult)
                 if (candidates.isEmpty()) {
                     if (AuthModeStore.isGeminiKeyMode(context)) {
                         val sessionModelIds = mutableListOf<String>()
@@ -995,6 +1170,7 @@ object EngineExecutor {
 
             // 4. Run prompt turn
             val promptId = nextId++
+            promptSent = true
             sendRpc(promptId, "session/prompt", JSONObject().apply {
                 put("sessionId", activeSessionId)
                 put("prompt", JSONArray().put(JSONObject().apply {
@@ -1023,18 +1199,38 @@ object EngineExecutor {
                 })
             }.toString(), false)
             0
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             if (activeSessionId.isBlank()) ACP_UNAVAILABLE else -1
         } finally {
             try { process.outputStream.close() } catch (_: Exception) {}
-            try { process.destroy() } catch (_: Exception) {}
-            try { stderrThread.join(500) } catch (_: Exception) {}
+            // ENG-R-04: destroy, wait briefly, then force-kill so the CLI
+            // cannot linger as a zombie; join the stderr reader so it does
+            // not leak as a blocked non-daemon thread.
+            try {
+                process.destroy()
+                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                    try { process.destroyForcibly() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+            try { stderrThread.join(2000) } catch (_: Exception) {}
             activeAgyProcesses.remove(conversationId, process)
         }
     }
 
+    // ENG-S-01: two concurrent calls used to write the same wrapper /
+    // config files at once (volatile flag + check-then-act). Serialize
+    // with a lock and re-check inside it.
     fun healEnvironment(context: Context, force: Boolean = false) {
         if (isEnvironmentHealed && !force) return
+        synchronized(healLock) {
+            if (isEnvironmentHealed && !force) return
+            healEnvironmentLocked(context)
+        }
+    }
+
+    private fun healEnvironmentLocked(context: Context) {
         try {
             val filesDir = context.filesDir
             val prefix = File(filesDir, "usr")
@@ -1293,47 +1489,59 @@ object EngineExecutor {
         } catch (_: Exception) {
             return@withContext null
         }
-
-        val outputSb = StringBuilder()
-        val stdoutThread = Thread {
-            try {
-                BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        if (outputSb.isNotEmpty()) outputSb.append("\n")
-                        outputSb.append(line)
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-        val stderrThread = Thread {
-            try {
-                process.errorStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } catch (_: Exception) {}
-        }
-
-        stdoutThread.start()
-        stderrThread.start()
+        // ENG-S-07: register under a unique key so the process is visible
+        // to isAgyRunning() and stoppable via stopAgyProcess() while it
+        // runs (titles, slash commands); unregistered in the finally below.
+        val isolatedKey = "isolated:${System.nanoTime()}"
+        activeAgyProcesses[isolatedKey] = process
         try {
-            process.outputStream.close()
-        } catch (_: Exception) {}
+            // ENG-S-06: thread-safe buffer; the reader thread may still be
+            // appending when the process exits.
+            val outputSb = StringBuffer()
+            val stdoutThread = Thread {
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { reader ->
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            if (outputSb.isNotEmpty()) outputSb.append("\n")
+                            outputSb.append(line)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true }
+            val stderrThread = Thread {
+                try {
+                    process.errorStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } catch (_: Exception) {}
+            }.apply { isDaemon = true }
 
-        val finished = try {
-            process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
-            false
+            stdoutThread.start()
+            stderrThread.start()
+            try {
+                process.outputStream.close()
+            } catch (_: Exception) {}
+
+            val finished = try {
+                process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                false
+            }
+
+            if (!finished) {
+                try { process.destroyForcibly() } catch (_: Exception) {}
+                return@withContext null
+            }
+
+            // ENG-S-06: join long enough for the reader to drain after the
+            // process exits, instead of reading a half-filled buffer.
+            try { stdoutThread.join(5000) } catch (_: Exception) {}
+            try { stderrThread.join(2000) } catch (_: Exception) {}
+
+            val result = outputSb.toString().trim()
+            if (process.exitValue() == 0 && result.isNotBlank()) result else null
+        } finally {
+            activeAgyProcesses.remove(isolatedKey, process)
         }
-
-        if (!finished) {
-            try { process.destroyForcibly() } catch (_: Exception) {}
-            return@withContext null
-        }
-
-        try { stdoutThread.join(1000) } catch (_: Exception) {}
-        try { stderrThread.join(500) } catch (_: Exception) {}
-
-        val result = outputSb.toString().trim()
-        if (process.exitValue() == 0 && result.isNotBlank()) result else null
     }
 
     suspend fun runAgySlashCommandJson(

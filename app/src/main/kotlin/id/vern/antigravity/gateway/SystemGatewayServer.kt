@@ -15,10 +15,12 @@ import id.vern.antigravity.service.WakeLockHolder
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class SystemGatewayServer(
@@ -28,9 +30,21 @@ class SystemGatewayServer(
 ) {
     companion object {
         private const val TAG = "SystemGateway"
+        // ENG-S-08: idle client sockets are dropped after this long, so a
+        // silent connection cannot hold a handler thread forever.
+        private const val SOCKET_TIMEOUT_MS = 10_000
+        // ENG-S-09: largest request body accepted; anything larger is
+        // rejected with 413 before a single body byte is read.
+        private const val MAX_BODY_BYTES = 1 * 1024 * 1024
+        private const val HANDLER_THREADS = 8
     }
 
-    private val executor = Executors.newFixedThreadPool(3)
+    // ENG-S-08: the accept loop runs on its own thread; handlers run on a
+    // separate pool. The old single 3-thread pool held the accept loop
+    // and the handlers together, so two idle connections could starve the
+    // gateway completely.
+    private var handlerExecutor: ExecutorService? = null
+    private var acceptThread: Thread? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var serverSocket: ServerSocket? = null
     @Volatile
@@ -39,25 +53,35 @@ class SystemGatewayServer(
     @Synchronized
     fun start() {
         if (running) return
-        running = true
-
-        executor.execute {
-            try {
-                val socket = ServerSocket(port, 10, InetAddress.getByName("127.0.0.1"))
-                serverSocket = socket
-                Log.i(TAG, "Gateway server listening on 127.0.0.1:$port")
-
-                while (running && !socket.isClosed) {
-                    try {
-                        val client = socket.accept()
-                        executor.execute { handleClient(client) }
-                    } catch (e: Exception) {
-                        if (!running) break
+        // ENG-R-09: bind here, and only mark the server running after the
+        // bind succeeds. A failed bind used to leave running=true with a
+        // dead server, and every later start() returned early.
+        try {
+            val socket = ServerSocket(port, 10, InetAddress.getByName("127.0.0.1"))
+            serverSocket = socket
+            handlerExecutor = Executors.newFixedThreadPool(HANDLER_THREADS)
+            running = true
+            Log.i(TAG, "Gateway server listening on 127.0.0.1:$port")
+            acceptThread = Thread {
+                try {
+                    while (running && !socket.isClosed) {
+                        try {
+                            val client = socket.accept()
+                            handlerExecutor?.execute { handleClient(client) }
+                        } catch (e: Exception) {
+                            if (!running) break
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Gateway accept loop ended: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not bind gateway on $port: ${e.message}")
-            }
+            }.apply { isDaemon = true; start() }
+        } catch (e: Exception) {
+            running = false
+            serverSocket = null
+            handlerExecutor?.shutdownNow()
+            handlerExecutor = null
+            Log.w(TAG, "Could not bind gateway on $port: ${e.message}")
         }
     }
 
@@ -68,11 +92,29 @@ class SystemGatewayServer(
             serverSocket?.close()
         } catch (e: Exception) {}
         serverSocket = null
+        acceptThread?.interrupt()
+        acceptThread = null
+        // ENG-R-10: the handler pool used to survive stop() for the life
+        // of the process.
+        handlerExecutor?.shutdownNow()
+        handlerExecutor = null
+    }
+
+    private fun writeJsonResponse(out: OutputStream, statusLine: String, body: ByteArray) {
+        val header = "HTTP/1.1 $statusLine\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${body.size}\r\n" +
+                "Connection: close\r\n" +
+                "\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(body)
+        out.flush()
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             try {
+                client.soTimeout = SOCKET_TIMEOUT_MS
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
                 val firstLine = reader.readLine() ?: return
                 val parts = firstLine.split(" ")
@@ -92,6 +134,28 @@ class SystemGatewayServer(
                     headerLine = reader.readLine()
                 }
 
+                val out = client.getOutputStream()
+
+                // ENG-S-09: reject an oversized body before reading it. A
+                // huge Content-Length used to allocate a CharArray of that
+                // size (~4 GB for 2e9) before authentication.
+                if (contentLength > MAX_BODY_BYTES) {
+                    val errorBytes = """{"ok":false,"error":"payload too large"}""".toByteArray(Charsets.UTF_8)
+                    writeJsonResponse(out, "413 Payload Too Large", errorBytes)
+                    return
+                }
+                if (contentLength < 0) contentLength = 0
+
+                // ENG-S-09: authenticate before reading the body, not after.
+                val expectedToken = GatewayTokenStore.getToken(context)
+                val providedTokenBytes = (gatewayToken ?: "").toByteArray(Charsets.UTF_8)
+                val expectedTokenBytes = expectedToken.toByteArray(Charsets.UTF_8)
+                if (gatewayToken.isNullOrEmpty() || !MessageDigest.isEqual(providedTokenBytes, expectedTokenBytes)) {
+                    val errorBytes = """{"ok":false,"error":"unauthorized: missing or invalid X-Gateway-Token header"}""".toByteArray(Charsets.UTF_8)
+                    writeJsonResponse(out, "401 Unauthorized", errorBytes)
+                    return
+                }
+
                 val body = if (contentLength > 0) {
                     val buffer = CharArray(contentLength)
                     var read = 0
@@ -103,36 +167,9 @@ class SystemGatewayServer(
                     String(buffer, 0, read)
                 } else ""
 
-                val expectedToken = GatewayTokenStore.getToken(context)
-                val providedTokenBytes = (gatewayToken ?: "").toByteArray(Charsets.UTF_8)
-                val expectedTokenBytes = expectedToken.toByteArray(Charsets.UTF_8)
-                if (gatewayToken.isNullOrEmpty() || !MessageDigest.isEqual(providedTokenBytes, expectedTokenBytes)) {
-                    val errorBytes = """{"ok":false,"error":"unauthorized: missing or invalid X-Gateway-Token header"}""".toByteArray(Charsets.UTF_8)
-                    val out = client.getOutputStream()
-                    val header = "HTTP/1.1 401 Unauthorized\r\n" +
-                            "Content-Type: application/json; charset=utf-8\r\n" +
-                            "Content-Length: ${errorBytes.size}\r\n" +
-                            "Connection: close\r\n" +
-                            "\r\n"
-                    out.write(header.toByteArray(Charsets.UTF_8))
-                    out.write(errorBytes)
-                    out.flush()
-                    return
-                }
-
                 val responseJson = dispatch(rawPath, body)
                 val responseBytes = responseJson.toString().toByteArray(Charsets.UTF_8)
-
-                val out = client.getOutputStream()
-                val header = "HTTP/1.1 200 OK\r\n" +
-                        "Content-Type: application/json; charset=utf-8\r\n" +
-                        "Content-Length: ${responseBytes.size}\r\n" +
-                        "Connection: close\r\n" +
-                        "\r\n"
-
-                out.write(header.toByteArray(Charsets.UTF_8))
-                out.write(responseBytes)
-                out.flush()
+                writeJsonResponse(out, "200 OK", responseBytes)
             } catch (e: Exception) {
                 Log.w(TAG, "Gateway client handle error: ${e.message}")
             }
@@ -181,7 +218,14 @@ class SystemGatewayServer(
                     result.put("set", true)
                 } else {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val text = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+                    // ENG-R-08: an empty clip used to throw
+                    // IndexOutOfBoundsException from getItemAt(0).
+                    val clip = cm.primaryClip
+                    val text = if (clip != null && clip.itemCount > 0) {
+                        clip.getItemAt(0)?.text?.toString() ?: ""
+                    } else {
+                        ""
+                    }
                     result.put("clipboard", text)
                 }
             }

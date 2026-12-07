@@ -18,21 +18,27 @@ class WakeLockHolder {
 
     @Synchronized
     fun acquire(context: Context, timeoutMs: Long = 10 * 60 * 1000L) {
-        val count = refCount.incrementAndGet()
         try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm != null) {
-                if (wakeLock == null) {
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, LOCK_TAG).apply {
-                        setReferenceCounted(false)
-                    }
-                }
-                wakeLock?.let {
-                    if (it.isHeld) it.release()
-                    it.acquire(timeoutMs)
-                }
-                Log.i(TAG, "Partial WakeLock acquired (timeout=${timeoutMs}ms, active=$count)")
+            if (pm == null) {
+                Log.w(TAG, "Failed to acquire WakeLock: PowerManager unavailable")
+                return
             }
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }
+            }
+            wakeLock?.let {
+                if (it.isHeld) it.release()
+                it.acquire(timeoutMs)
+            }
+            // ENG-R-18: only count the acquire once the lock is actually
+            // held. The counter used to increment first, so a null
+            // PowerManager or a failed creation inflated it with no lock
+            // behind it.
+            val count = refCount.incrementAndGet()
+            Log.i(TAG, "Partial WakeLock acquired (timeout=${timeoutMs}ms, active=$count)")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to acquire WakeLock: ${e.message}")
         }

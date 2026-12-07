@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import id.vern.antigravity.R
+import id.vern.antigravity.gateway.GatewayTokenStore
 import id.vern.antigravity.gateway.SystemGatewayServer
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.util.AppLogger
@@ -52,6 +53,9 @@ class CoreServerService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val wakeLockHolder = WakeLockHolder()
     private var gatewayServer: SystemGatewayServer? = null
+    // ENG-S-10: reference to the daemon process, so it can be destroyed
+    // if the `agy-daemon stop` command fails.
+    private var daemonProcess: Process? = null
 
     inner class LocalBinder : Binder() {
         fun getService(): CoreServerService = this@CoreServerService
@@ -65,6 +69,10 @@ class CoreServerService : Service() {
             ForegroundNotification.observeExecution(this@CoreServerService)
         }
         wakeLockHolder.acquire(this, 15_000L)
+
+        // SEC-R-2: fresh gateway token per service start, before the
+        // gateway starts and before any CLI process is spawned.
+        GatewayTokenStore.rotateToken(this)
 
         gatewayServer = SystemGatewayServer(this, 45161, wakeLockHolder)
         gatewayServer?.start()
@@ -82,8 +90,12 @@ class CoreServerService : Service() {
             }
             ACTION_RESTART -> {
                 Log.i(TAG, "Restart action requested")
-                stopBackgroundDaemon()
-                startBackgroundDaemon()
+                // ENG-R-11: stopBackgroundDaemon blocks up to 1.5 s; never
+                // run it on the main thread.
+                serviceScope.launch {
+                    stopBackgroundDaemon()
+                    startBackgroundDaemon()
+                }
             }
         }
         return START_STICKY
@@ -93,11 +105,19 @@ class CoreServerService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "Destroying CoreServerService...")
-        serviceScope.cancel()
         dismissNotification()
-        stopBackgroundDaemon()
         gatewayServer?.stop()
         wakeLockHolder.release()
+        // ENG-R-11: the daemon stop blocks up to 1.5 s, so it runs off the
+        // main thread; the scope is cancelled once it finishes.
+        serviceScope.launch {
+            try {
+                stopBackgroundDaemon()
+            } finally {
+                destroyDaemonProcess()
+                serviceScope.cancel()
+            }
+        }
         AppLogger.d("Engine", "CoreServerService stopped")
         super.onDestroy()
     }
@@ -136,10 +156,35 @@ class CoreServerService : Service() {
                         val geminiApiKey = AuthModeStore.getGeminiApiKey(this@CoreServerService)
                         if (geminiApiKey.isNotBlank()) pb.environment()["GEMINI_API_KEY"] = geminiApiKey
                     }
-                    pb.start()
+                    // ENG-S-10: the daemon's pipes used to be unread (a
+                    // daemon writing >64 KB would block forever) and its
+                    // Process object was thrown away. Redirect to an
+                    // app-private log file and keep the reference.
+                    val logDir = File(filesDir, "logs").apply { mkdirs() }
+                    val logFile = File(logDir, "agy-daemon.log")
+                    pb.redirectErrorStream(true)
+                    pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+                    daemonProcess = pb.start()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to launch agy-daemon: ${e.message}")
+            }
+        }
+    }
+
+    // ENG-S-10: fallback when the `agy-daemon stop` command fails to stop
+    // the daemon (or was never run for this instance).
+    private fun destroyDaemonProcess() {
+        val p = daemonProcess
+        daemonProcess = null
+        if (p != null && p.isAlive) {
+            try {
+                p.destroy()
+                if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error destroying agy-daemon process: ${e.message}")
             }
         }
     }

@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class TerminalLine(
     val id: Long = System.nanoTime(),
@@ -32,7 +34,9 @@ object TerminalSessionManager {
     val sessionNames = mutableStateListOf("Session 1 (Bionic Shell)")
     val currentSessionName = mutableStateOf("Session 1 (Bionic Shell)")
     var currentWorkingDir: File? = null
-    val sessionBuffers = mutableMapOf<String, MutableList<TerminalLine>>()
+    // ENG-S-05: a concurrent map; the buffers themselves are still guarded
+    // by synchronizing on this map (see appendAgyLine / appendLine).
+    val sessionBuffers = ConcurrentHashMap<String, MutableList<TerminalLine>>()
     private var initialized = false
     private var activeJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Main + Job())
@@ -52,7 +56,9 @@ object TerminalSessionManager {
 
     fun clear() {
         lines.clear()
-        sessionBuffers[currentSessionName.value]?.clear()
+        synchronized(sessionBuffers) {
+            sessionBuffers[currentSessionName.value]?.clear()
+        }
     }
 
     fun newSession() {
@@ -64,7 +70,9 @@ object TerminalSessionManager {
         val newBuf = mutableListOf<TerminalLine>()
         val startLine = TerminalLine(text = appString(R.string.terminal_session_banner, nextNum), isCommand = true)
         newBuf.add(startLine)
-        sessionBuffers[name] = newBuf
+        synchronized(sessionBuffers) {
+            sessionBuffers[name] = newBuf
+        }
         lines.clear()
         lines.add(startLine)
     }
@@ -99,9 +107,11 @@ object TerminalSessionManager {
     }
 
     fun saveCurrentSessionBuffer() {
-        val currentBuf = sessionBuffers.getOrPut(currentSessionName.value) { mutableListOf() }
-        currentBuf.clear()
-        currentBuf.addAll(lines)
+        synchronized(sessionBuffers) {
+            val currentBuf = sessionBuffers.getOrPut(currentSessionName.value) { mutableListOf() }
+            currentBuf.clear()
+            currentBuf.addAll(lines)
+        }
     }
 
     fun switchSession(name: String) {
@@ -109,7 +119,9 @@ object TerminalSessionManager {
             saveCurrentSessionBuffer()
             currentSessionName.value = name
             lines.clear()
-            val targetBuf = sessionBuffers.getOrPut(name) { mutableListOf() }
+            val targetBuf = synchronized(sessionBuffers) {
+                sessionBuffers.getOrPut(name) { mutableListOf() }.toList()
+            }
             lines.addAll(targetBuf)
         }
     }
@@ -124,18 +136,22 @@ object TerminalSessionManager {
         mainHandler.post {
             try {
                 val currentName = currentSessionName.value
-                val buf = sessionBuffers.getOrPut(currentName) { mutableListOf() }
-                if (isUpdate) {
-                    if (buf.isNotEmpty() && !buf.last().isCommand) {
-                        buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError)
+                // ENG-S-05: buffer mutations share the sessionBuffers lock
+                // with appendAgyLine (any thread) and the session functions.
+                synchronized(sessionBuffers) {
+                    val buf = sessionBuffers.getOrPut(currentName) { mutableListOf() }
+                    if (isUpdate) {
+                        if (buf.isNotEmpty() && !buf.last().isCommand) {
+                            buf[buf.size - 1] = buf.last().copy(text = clean, isError = isError)
+                        } else {
+                            buf.add(TerminalLine(text = clean, isError = isError))
+                        }
                     } else {
                         buf.add(TerminalLine(text = clean, isError = isError))
                     }
-                } else {
-                    buf.add(TerminalLine(text = clean, isError = isError))
-                }
-                if (buf.size > 2000) {
-                    buf.subList(0, buf.size - 2000).clear()
+                    if (buf.size > 2000) {
+                        buf.subList(0, buf.size - 2000).clear()
+                    }
                 }
 
                 if (isUpdate) {
@@ -154,9 +170,38 @@ object TerminalSessionManager {
         }
     }
 
-    @Volatile
-    private var isAgyFlushPending = false
+    // ENG-R-15: atomic flag; a plain check-then-set let two threads
+    // schedule duplicate flushes.
+    private val agyFlushScheduled = AtomicBoolean(false)
     private val pendingAgyLines = java.util.concurrent.ConcurrentLinkedQueue<TerminalLine>()
+
+    // ENG-T-05: the flush itself, as its own function. It used to be
+    // re-scheduled by calling appendAgyLine(""), which returns immediately
+    // on empty input, so after one burst over 200 lines the queue was
+    // never drained again and the AGY terminal froze. The flag is cleared
+    // first so any line appended during the drain schedules its own flush.
+    private fun flushAgyLines() {
+        agyFlushScheduled.set(false)
+        try {
+            if (currentSessionName.value == AGY_SESSION_NAME) {
+                var count = 0
+                while (!pendingAgyLines.isEmpty() && count < 200) {
+                    val l = pendingAgyLines.poll() ?: break
+                    lines.add(l)
+                    count++
+                }
+                if (lines.size > 50000) {
+                    lines.removeRange(0, lines.size - 50000)
+                }
+                if (!pendingAgyLines.isEmpty()) {
+                    agyFlushScheduled.set(true)
+                    mainHandler.postDelayed({ flushAgyLines() }, 30L)
+                }
+            } else {
+                pendingAgyLines.clear()
+            }
+        } catch (_: Exception) {}
+    }
 
     fun appendAgyLine(text: String, isError: Boolean = false, isCommand: Boolean = false) {
         val clean = cleanAnsi(text)
@@ -177,30 +222,8 @@ object TerminalSessionManager {
             }
         }
 
-        if (currentSessionName.value == AGY_SESSION_NAME && !isAgyFlushPending) {
-            isAgyFlushPending = true
-            mainHandler.postDelayed({
-                isAgyFlushPending = false
-                try {
-                    if (currentSessionName.value == AGY_SESSION_NAME) {
-                        var count = 0
-                        while (!pendingAgyLines.isEmpty() && count < 200) {
-                            val l = pendingAgyLines.poll() ?: break
-                            lines.add(l)
-                            count++
-                        }
-                        if (lines.size > 50000) {
-                            lines.removeRange(0, lines.size - 50000)
-                        }
-                        if (!pendingAgyLines.isEmpty()) {
-                            isAgyFlushPending = true
-                            mainHandler.postDelayed({ appendAgyLine("") }, 30L)
-                        }
-                    } else {
-                        pendingAgyLines.clear()
-                    }
-                } catch (_: Exception) {}
-            }, 30L)
+        if (currentSessionName.value == AGY_SESSION_NAME && agyFlushScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed({ flushAgyLines() }, 30L)
         }
     }
 
@@ -213,12 +236,12 @@ object TerminalSessionManager {
         }
 
         if (currentSessionName.value == AGY_SESSION_NAME) {
-            val isAgyRunning = EngineExecutor.isAgyRunning()
-            if (isAgyRunning) {
-                appendAgyLine("> $trimmed", isCommand = true)
-                EngineExecutor.writeToAgyStdin(trimmed)
-            } else {
-                appendAgyLine("> $trimmed", isCommand = true)
+            // ENG-S-03: never fall back to an arbitrary process (e.g. a
+            // chat turn). writeToAgyStdin reports false when there is no
+            // default process to send to.
+            appendAgyLine("> $trimmed", isCommand = true)
+            val sent = EngineExecutor.writeToAgyStdin(trimmed, allowFallbackToSingleProcess = false)
+            if (!sent) {
                 appendAgyLine(context.getString(R.string.terminal_agy_idle_hint), isError = true)
             }
             commandInput.value = ""
@@ -227,8 +250,15 @@ object TerminalSessionManager {
         }
 
         val effectiveCwd = workingDir ?: currentWorkingDir
-        lines.add(TerminalLine(text = "$ $trimmed", isCommand = true))
-        sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = "$ $trimmed", isCommand = true))
+        // ENG-R-16: SnapshotStateList must be mutated on the main thread.
+        // (Posted, like appendLine, so the echo still precedes the output.)
+        val echoLine = TerminalLine(text = "$ $trimmed", isCommand = true)
+        mainHandler.post {
+            lines.add(echoLine)
+            synchronized(sessionBuffers) {
+                sessionBuffers[currentSessionName.value]?.add(echoLine)
+            }
+        }
         history.add(trimmed)
         historyIndex.intValue = history.size
         commandInput.value = ""
@@ -241,7 +271,11 @@ object TerminalSessionManager {
                     appendLine(line, isErr, isUpdate)
                 }
             }
-            isRunning.value = false
+            // ENG-T-03: an older cancelled job must not clear the flag of
+            // a newer command that started after it.
+            if (activeJob === job) {
+                isRunning.value = false
+            }
             onFinished?.invoke(exitCode)
         }
         activeJob = job
@@ -249,15 +283,23 @@ object TerminalSessionManager {
     }
 
     fun killCurrentProcess() {
-        if (currentSessionName.value == AGY_SESSION_NAME && EngineExecutor.isAgyRunning()) {
-            EngineExecutor.stopAgyProcess()
+        if (currentSessionName.value == AGY_SESSION_NAME && EngineExecutor.isAgyRunning(EngineExecutor.DEFAULT_PROCESS_KEY)) {
+            // Only the AGY terminal's own default process: stopAgyProcess()
+            // with no key used to kill every agy process, including a chat
+            // turn that happened to be running.
+            EngineExecutor.stopAgyProcess(EngineExecutor.DEFAULT_PROCESS_KEY)
             appendAgyLine(appString(R.string.terminal_agy_process_stopped_by_user), isError = true)
             return
         }
         if (isRunning.value) {
+            // ENG-T-03: cancelling the job now destroys the shell process
+            // (EngineExecutor registers a destroy-on-cancel hook), instead
+            // of leaving it running behind a "terminated" UI.
             activeJob?.cancel()
             lines.add(TerminalLine(text = appString(R.string.terminal_process_terminated_by_user), isError = true))
-            sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = appString(R.string.terminal_process_terminated_by_user), isError = true))
+            synchronized(sessionBuffers) {
+                sessionBuffers[currentSessionName.value]?.add(TerminalLine(text = appString(R.string.terminal_process_terminated_by_user), isError = true))
+            }
             isRunning.value = false
         }
     }
