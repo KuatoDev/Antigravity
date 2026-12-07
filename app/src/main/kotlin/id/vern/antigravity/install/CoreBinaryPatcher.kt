@@ -83,8 +83,21 @@ object CoreBinaryPatcher {
             try {
                 val pb = ProcessBuilder(candidatePython.absolutePath, candidateScript.absolutePath, "--allow-missing", binaryFile.absolutePath)
                 pb.environment().remove("LD_PRELOAD")
-                pb.redirectError(ProcessBuilder.Redirect.DISCARD)
                 val proc = pb.start()
+                // Android's ProcessBuilder.Redirect has no DISCARD (Java 9 API),
+                // so stderr is drained on a daemon thread instead of discarded
+                // by redirect: a chatty child can never block on a full pipe.
+                val errThread = Thread {
+                    try {
+                        proc.errorStream.bufferedReader().use { r ->
+                            while (r.readLine() != null) {
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                errThread.isDaemon = true
+                errThread.start()
                 val finished = proc.waitFor(5L, TimeUnit.MINUTES)
                 if (!finished) {
                     try { proc.destroyForcibly() } catch (_: Exception) {}

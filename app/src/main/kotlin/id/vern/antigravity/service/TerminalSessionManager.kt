@@ -273,7 +273,7 @@ object TerminalSessionManager {
             }
             // ENG-T-03: an older cancelled job must not clear the flag of
             // a newer command that started after it.
-            if (activeJob === job) {
+            if (activeJob === coroutineContext[Job]) {
                 isRunning.value = false
             }
             onFinished?.invoke(exitCode)

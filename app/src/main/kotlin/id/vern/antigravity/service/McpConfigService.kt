@@ -25,6 +25,24 @@ data class McpServerItem(
 object McpConfigService {
     private const val TAG = "McpConfigService"
 
+    // Writes via a temp file in the same directory + rename, so a crash can never
+    // leave a half-written config behind. Owner-only permissions (no world-rw).
+    private fun writeTextAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, ".${file.name}.tmp-${System.nanoTime()}")
+        try {
+            tmp.writeText(text, Charsets.UTF_8)
+            tmp.setReadable(true, true)
+            tmp.setWritable(true, true)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                tmp.renameTo(file)
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
     private fun getCandidateFiles(context: Context): List<File> {
         val list = mutableListOf<File>()
         list.add(File(context.filesDir, ".gemini/config/mcp_config.json"))

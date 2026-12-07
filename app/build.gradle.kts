@@ -190,7 +190,8 @@ dependencies {
     // SEC-S-3: EncryptedSharedPreferences (Android Keystore) for the Gemini
     // API key in AuthModeStore. Not in the version catalog (gradle/
     // libs.versions.toml is untouched by this change), hence the direct
-    // coordinate. 1.0.0 is the latest stable; it needs minSdk 23, the app
-    // targets minSdk 26.
-    implementation("androidx.security:security-crypto:1.0.0")
+    // coordinate. 1.1.0 is the latest stable (Jul 2025); 1.0.0 lacks
+    // MasterKey (added in 1.1.0-alpha01). The APIs are deprecated in 1.1.0
+    // but still functional; it needs minSdk 23, the app targets minSdk 26.
+    implementation("androidx.security:security-crypto:1.1.0")
 }

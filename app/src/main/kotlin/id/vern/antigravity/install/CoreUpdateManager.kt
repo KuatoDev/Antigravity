@@ -28,9 +28,8 @@ object CoreUpdateManager {
     private const val TAG = "CoreUpdateManager"
     private const val PROCESS_TIMEOUT_SECONDS = 30L
 
-    /** Runs [pb] with stderr discarded and a hard timeout. Returns (exitCode, stdout). -1 on timeout. */
+    /** Runs [pb] with stderr drained and dropped and a hard timeout. Returns (exitCode, stdout). -1 on timeout. */
     private fun runProcess(pb: ProcessBuilder, timeoutSeconds: Long = PROCESS_TIMEOUT_SECONDS): Pair<Int, String> {
-        pb.redirectError(ProcessBuilder.Redirect.DISCARD)
         val proc = pb.start()
         val outSb = StringBuilder()
         val readerThread = Thread {
@@ -46,6 +45,20 @@ object CoreUpdateManager {
         }
         readerThread.isDaemon = true
         readerThread.start()
+        // Android's ProcessBuilder.Redirect has no DISCARD (Java 9 API), so
+        // stderr is drained on a daemon thread instead: a chatty child can
+        // never block on a full stderr pipe.
+        val errThread = Thread {
+            try {
+                proc.errorStream.bufferedReader().use { r ->
+                    while (r.readLine() != null) {
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        errThread.isDaemon = true
+        errThread.start()
         val finished = try {
             proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
         } catch (e: Exception) {
@@ -54,9 +67,11 @@ object CoreUpdateManager {
         if (!finished) {
             try { proc.destroyForcibly() } catch (_: Exception) {}
             readerThread.join(2000)
+            errThread.join(2000)
             return Pair(-1, outSb.toString().trim())
         }
         readerThread.join(5000)
+        errThread.join(5000)
         return Pair(proc.exitValue(), outSb.toString().trim())
     }
 
