@@ -30,7 +30,11 @@ project(antigraviton_claude_native C)
 # The shims are freestanding (-nostdlib, no DT_NEEDED): dlsym is
 # left undefined and resolved from the loading process's libc at
 # load time, so the same object loads under the app's glibc loader
-# and under bionic. -fno-stack-protector keeps them free of TLS
+# and under bionic. AGP adds -Wl,--no-undefined to every native
+# link, which would reject that intentional undefined dlsym at
+# link time; -Wl,-z,undefs on each shim cancels it (lld: -z undefs
+# is the inverse of -z defs/--no-undefined) without adding any
+# DT_NEEDED entry. -fno-stack-protector keeps them free of TLS
 # guard references. Paths the shims need are read from the
 # environment at runtime (ANTIGRAVITON_CLAUDE_*); the compiled-in
 # values below are fallbacks for the primary user profile only,
@@ -46,18 +50,18 @@ project(antigraviton_claude_native C)
 
 add_library(uname_shim SHARED uname-shim.c)
 target_compile_options(uname_shim PRIVATE -nostdlib -fPIC -fno-stack-protector)
-target_link_options(uname_shim PRIVATE -nostdlib)
+target_link_options(uname_shim PRIVATE -nostdlib -Wl,-z,undefs)
 
 add_library(resolv_shim SHARED resolv-shim.c)
 target_compile_options(resolv_shim PRIVATE -nostdlib -fPIC -fno-stack-protector)
-target_link_options(resolv_shim PRIVATE -nostdlib)
+target_link_options(resolv_shim PRIVATE -nostdlib -Wl,-z,undefs)
 target_compile_definitions(resolv_shim PRIVATE
     RESOLV_SRC="/etc/resolv.conf"
     RESOLV_DST="/data/data/id.vern.antigravity/files/usr/etc/resolv.conf")
 
 add_library(execpath_shim SHARED execpath-shim.c)
 target_compile_options(execpath_shim PRIVATE -nostdlib -fPIC -fno-stack-protector)
-target_link_options(execpath_shim PRIVATE -nostdlib)
+target_link_options(execpath_shim PRIVATE -nostdlib -Wl,-z,undefs)
 target_compile_definitions(execpath_shim PRIVATE
     LAUNCHER_PATH="/data/data/id.vern.antigravity/files/claude/launcher/claude"
     BINARY_DIR="/data/data/id.vern.antigravity/files/claude/bin/")
