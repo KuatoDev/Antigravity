@@ -141,6 +141,7 @@ import androidx.compose.ui.unit.sp
 import id.vern.antigravity.R
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.CoreCapability
+import id.vern.antigravity.oauth.ProviderRegistry
 import id.vern.antigravity.ui.components.ChatBubble
 import id.vern.antigravity.ui.components.ChatInputBar
 import id.vern.antigravity.ui.components.GoogleSignInDialog
@@ -211,7 +212,7 @@ fun ChatScreen(
     val canUseTerminal = CoreCapability.TERMINAL in coreCapabilities
     val canUseAgentPanel = CoreCapability.AGENT_OVERVIEW in coreCapabilities
     val canUseCustomizations = CoreCapability.AGY_CUSTOMIZATIONS in coreCapabilities
-    val canUseCoreService = CoreCapability.AGY_CORE_SERVICE in coreCapabilities
+    val canUseCoreUpdate = CoreCapability.CORE_UPDATE in coreCapabilities
 
     var showMenuDropdown by rememberSaveable { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
@@ -282,9 +283,10 @@ fun ChatScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshCliSlashCommands(context)
-        if (canUseCoreService) {
-            viewModel.checkForCoreEngineUpdate(context)
-        }
+        // Every installed installable core is checked (throttled
+        // in the ViewModel), so the top bar button and the
+        // Settings sections agree whichever core is active.
+        viewModel.checkCoreUpdates(context)
         viewModel.checkForOtaUpdates(context)
     }
 
@@ -341,7 +343,10 @@ fun ChatScreen(
     var conversationToDelete by remember { mutableStateOf<ConversationSummary?>(null) }
     var showDeleteProjectDialog by remember { mutableStateOf(false) }
     var projectToDelete by remember { mutableStateOf<File?>(null) }
-    var showCoreUpdateConfirmDialog by remember { mutableStateOf(false) }
+    // The core whose update the confirm dialog is about,
+    // captured when the top bar button is tapped so switching
+    // cores with the dialog open cannot retarget the update.
+    var coreUpdateConfirmCoreId by remember { mutableStateOf<String?>(null) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -1452,7 +1457,9 @@ fun ChatScreen(
 
         Scaffold(
             topBar = {
-                val coreState by viewModel.coreUpdateState.collectAsStateWithLifecycle()
+                val activeCoreId by viewModel.activeCoreId.collectAsStateWithLifecycle()
+                val coreUpdateStates by viewModel.coreUpdateStates.collectAsStateWithLifecycle()
+                val coreState = coreUpdateStates[activeCoreId]
                 if (isWideScreen) {
                     val isCompactHeight = LocalConfiguration.current.screenHeightDp < 430
                     val topBarHeight = if (isCompactHeight) 42.dp else 48.dp
@@ -1502,12 +1509,14 @@ fun ChatScreen(
                             )
 
                             AnimatedVisibility(
-                                visible = canUseCoreService && coreState.isUpdateAvailable,
+                                visible = canUseCoreUpdate && coreState != null &&
+                                    (coreState.isUpdateAvailable || coreState.isUpdating),
                                 enter = fadeIn() + scaleIn(),
                                 exit = fadeOut() + scaleOut()
                             ) {
                                 Button(
-                                    onClick = { showCoreUpdateConfirmDialog = true },
+                                    onClick = { coreUpdateConfirmCoreId = activeCoreId },
+                                    enabled = coreState?.isUpdating != true,
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -1523,7 +1532,14 @@ fun ChatScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = stringResource(R.string.topbar_core_update_short),
+                                        text = if (coreState?.isUpdating == true) {
+                                            stringResource(
+                                                R.string.core_update_updating_progress,
+                                                ((coreState?.updateProgress ?: 0f) * 100).toInt()
+                                            )
+                                        } else {
+                                            stringResource(R.string.topbar_core_update_short)
+                                        },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -1604,12 +1620,14 @@ fun ChatScreen(
                         },
                         actions = {
                             AnimatedVisibility(
-                                visible = canUseCoreService && coreState.isUpdateAvailable,
+                                visible = canUseCoreUpdate && coreState != null &&
+                                    (coreState.isUpdateAvailable || coreState.isUpdating),
                                 enter = fadeIn() + scaleIn(),
                                 exit = fadeOut() + scaleOut()
                             ) {
                                 Button(
-                                    onClick = { showCoreUpdateConfirmDialog = true },
+                                    onClick = { coreUpdateConfirmCoreId = activeCoreId },
+                                    enabled = coreState?.isUpdating != true,
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
@@ -1625,7 +1643,14 @@ fun ChatScreen(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = stringResource(R.string.topbar_core_update_btn),
+                                        text = if (coreState?.isUpdating == true) {
+                                            stringResource(
+                                                R.string.core_update_updating_progress,
+                                                ((coreState?.updateProgress ?: 0f) * 100).toInt()
+                                            )
+                                        } else {
+                                            stringResource(R.string.topbar_core_update_btn)
+                                        },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
@@ -2091,13 +2116,26 @@ fun ChatScreen(
         )
     }
 
-    val currentCoreState by viewModel.coreUpdateState.collectAsStateWithLifecycle()
-    if (showCoreUpdateConfirmDialog && currentCoreState.isUpdateAvailable) {
-        val latestVer = currentCoreState.latestVersion ?: ""
-        val currentVer = currentCoreState.currentVersion
+    val coreUpdateStatesForDialog by viewModel.coreUpdateStates.collectAsStateWithLifecycle()
+    val confirmCoreId = coreUpdateConfirmCoreId
+    val confirmCoreState = confirmCoreId?.let { coreUpdateStatesForDialog[it] }
+    if (confirmCoreId != null && confirmCoreState != null &&
+        confirmCoreState.isUpdateAvailable && !confirmCoreState.isUpdating
+    ) {
+        // Display versions without their tag prefixes ("rust-v"
+        // on Codex tags, "v" on adapter tags); the strings carry
+        // no version prefix of their own.
+        fun displayVersion(version: String): String =
+            version.removePrefix("rust-v").removePrefix("v")
+        val latestVer = displayVersion(confirmCoreState.latestVersion ?: "")
+        val currentVer = displayVersion(confirmCoreState.installedVersion)
+        val adapterOnlyUpdate = confirmCoreId == ProviderRegistry.CORE_CLAUDE &&
+            confirmCoreState.latestAdapterVersion != null &&
+            (confirmCoreState.latestVersion == null ||
+                confirmCoreState.latestVersion == confirmCoreState.installedVersion)
         AlertDialog(
             onDismissRequest = {
-                showCoreUpdateConfirmDialog = false
+                coreUpdateConfirmCoreId = null
             },
             shape = RoundedCornerShape(16.dp),
             title = {
@@ -2105,14 +2143,39 @@ fun ChatScreen(
                 Text(stringResource(R.string.dialog_core_update_title), fontWeight = FontWeight.Bold)
             },
             text = {
-                Text(stringResource(R.string.dialog_core_update_msg, latestVer, currentVer))
+                Text(
+                    when {
+                        confirmCoreId == ProviderRegistry.CORE_AGY ->
+                            stringResource(R.string.dialog_core_update_msg, latestVer, currentVer)
+                        adapterOnlyUpdate ->
+                            stringResource(
+                                R.string.dialog_core_adapter_update_msg,
+                                displayVersion(confirmCoreState.latestAdapterVersion ?: ""),
+                                displayVersion(confirmCoreState.installedAdapterVersion)
+                            )
+                        confirmCoreId == ProviderRegistry.CORE_CODEX ->
+                            stringResource(
+                                R.string.dialog_core_update_msg_named,
+                                stringResource(R.string.auth_mode_codex),
+                                latestVer,
+                                currentVer
+                            )
+                        else ->
+                            stringResource(
+                                R.string.dialog_core_update_msg_named,
+                                stringResource(R.string.auth_mode_claude),
+                                latestVer,
+                                currentVer
+                            )
+                    }
+                )
             },
             confirmButton = {
                 Button(
                     shape = RoundedCornerShape(8.dp),
                     onClick = {
-                        showCoreUpdateConfirmDialog = false
-                        viewModel.applyCoreEngineUpdate(context)
+                        coreUpdateConfirmCoreId = null
+                        viewModel.applyCoreUpdate(context, confirmCoreId)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue)
                 ) {

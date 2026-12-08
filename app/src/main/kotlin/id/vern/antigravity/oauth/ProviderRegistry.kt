@@ -83,7 +83,12 @@ enum class KeyKind {
 // ATTACHMENTS; offering the attach button on another core would
 // silently drop the files. Terminal Logs is app logging, not a
 // core feature, and is deliberately not a capability: it stays
-// visible for every core.
+// visible for every core. CORE_UPDATE marks the cores with an
+// installable binary the app can update in place (agy, Codex,
+// Claude): the chat top bar shows its update button only when
+// the active core carries this capability and that core has an
+// update available (Vern, 8 Dec 2026). Muse is direct-API —
+// there is no core binary, so there is never an update button.
 enum class CoreCapability {
     TERMINAL,
     SHELL_COMMANDS,
@@ -97,7 +102,8 @@ enum class CoreCapability {
     AGY_AGENT_ACTIVITY,
     OAUTH_QUOTA,
     AGY_CORE_SERVICE,
-    USERSPACE_BOOTSTRAP
+    USERSPACE_BOOTSTRAP,
+    CORE_UPDATE
 }
 
 data class CoreInfo(
@@ -146,15 +152,17 @@ object ProviderRegistry {
     // The file-capable CLI cores share one capability shape: a
     // workspace they can read and edit, the app terminal and
     // shell commands in that workspace, file mentions, the
-    // agent overview panel, and the userspace bootstrap the
-    // terminal (and, for Claude, the loader) runs on.
+    // agent overview panel, the userspace bootstrap the
+    // terminal (and, for Claude, the loader) runs on, and an
+    // in-place core update the top bar can offer.
     private val fileCoreCapabilities: Set<CoreCapability> = setOf(
         CoreCapability.TERMINAL,
         CoreCapability.SHELL_COMMANDS,
         CoreCapability.FILE_WORKSPACE,
         CoreCapability.MENTIONS,
         CoreCapability.AGENT_OVERVIEW,
-        CoreCapability.USERSPACE_BOOTSTRAP
+        CoreCapability.USERSPACE_BOOTSTRAP,
+        CoreCapability.CORE_UPDATE
     )
 
     val cores: List<CoreInfo> = listOf(

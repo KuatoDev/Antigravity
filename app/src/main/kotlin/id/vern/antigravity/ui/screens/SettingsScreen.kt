@@ -169,6 +169,7 @@ import id.vern.antigravity.ui.theme.AntigravityAmber
 import id.vern.antigravity.ui.theme.parseColorOrNull
 import id.vern.antigravity.ui.theme.isColorDark
 import id.vern.antigravity.viewmodel.AntigravityViewModel
+import id.vern.antigravity.viewmodel.CoreUpdateUiState
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -3847,6 +3848,14 @@ fun AccountSettingsPage(
         activeClaudeKeyId = AuthModeStore.getActiveClaudeKeyEntry(context)?.id
     }
     val claudeInstallState by viewModel.claudeInstallState.collectAsStateWithLifecycle()
+    // Per-core update state: the same map the chat top bar
+    // reads, so a core's section here and its top bar button
+    // always agree. Composing this page triggers a throttled
+    // check of every installed core.
+    val coreUpdateStates by viewModel.coreUpdateStates.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        viewModel.checkCoreUpdates(context)
+    }
     var renameTarget by remember { mutableStateOf<ApiKeyEntry?>(null) }
     var renameInput by remember { mutableStateOf("") }
     val refreshGeminiKeys = {
@@ -4778,12 +4787,66 @@ fun AccountSettingsPage(
                         val codexInstalledNow = viewModel.isCodexInstalled(context)
                         val codexInstalling = codexInstallState is CodexInstaller.InstallState.Installing
                         val codexInstallProgress = (codexInstallState as? CodexInstaller.InstallState.Installing)?.progress ?: 0f
+                        val codexUpdateState = coreUpdateStates[ProviderRegistry.CORE_CODEX]
                         if (codexInstalledNow) {
                             Text(
-                                text = stringResource(R.string.codex_installed_version, CodexInstaller.getInstalledVersion(context).ifBlank { CodexInstaller.PINNED_VERSION }),
+                                text = stringResource(
+                                    R.string.codex_installed_version,
+                                    codexUpdateState?.installedVersion?.ifBlank { null }
+                                        ?: CodexInstaller.getInstalledVersion(context)
+                                            .ifBlank { CodexInstaller.PINNED_VERSION }
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            AnimatedVisibility(
+                                visible = codexUpdateState != null &&
+                                    (codexUpdateState.isUpdateAvailable || codexUpdateState.isUpdating),
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically()
+                            ) {
+                                Column {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.codex_update_available,
+                                            (codexUpdateState?.latestVersion ?: "")
+                                                .removePrefix("rust-v").removePrefix("v")
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AntigravityBlue
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Button(
+                                        onClick = {
+                                            viewModel.applyCoreUpdate(context, ProviderRegistry.CORE_CODEX)
+                                        },
+                                        enabled = codexUpdateState?.isUpdating != true,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            if (codexUpdateState?.isUpdating == true) {
+                                                stringResource(
+                                                    R.string.codex_update_progress,
+                                                    ((codexUpdateState?.updateProgress ?: 0f) * 100).toInt()
+                                                )
+                                            } else {
+                                                stringResource(R.string.codex_update_btn)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (codexUpdateState?.error != null && codexUpdateState?.isUpdating != true) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = codexUpdateState?.error ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         } else {
                             Button(
                                 onClick = { viewModel.installCodexCore(context) },
@@ -5010,12 +5073,84 @@ fun AccountSettingsPage(
                         val claudeInstalledNow = viewModel.isClaudeInstalled(context)
                         val claudeInstalling = claudeInstallState is ClaudeInstaller.InstallState.Installing
                         val claudeInstallProgress = (claudeInstallState as? ClaudeInstaller.InstallState.Installing)?.progress ?: 0f
+                        val claudeUpdateState = coreUpdateStates[ProviderRegistry.CORE_CLAUDE]
                         if (claudeInstalledNow) {
                             Text(
-                                text = stringResource(R.string.claude_installed_version, ClaudeInstaller.getInstalledVersion(context).ifBlank { ClaudeInstaller.PINNED_VERSION }),
+                                text = stringResource(
+                                    R.string.claude_installed_version,
+                                    claudeUpdateState?.installedVersion?.ifBlank { null }
+                                        ?: ClaudeInstaller.getInstalledVersion(context)
+                                            .ifBlank { ClaudeInstaller.PINNED_VERSION }
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            AnimatedVisibility(
+                                visible = claudeUpdateState != null &&
+                                    (claudeUpdateState.isUpdateAvailable || claudeUpdateState.isUpdating),
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically()
+                            ) {
+                                Column {
+                                    val claudeLatest = claudeUpdateState?.latestVersion
+                                    val adapterLatest = claudeUpdateState?.latestAdapterVersion
+                                    if (claudeLatest != null &&
+                                        claudeLatest != claudeUpdateState?.installedVersion
+                                    ) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.claude_update_available,
+                                                claudeLatest.removePrefix("v")
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AntigravityBlue
+                                        )
+                                    }
+                                    if (adapterLatest != null &&
+                                        adapterLatest != claudeUpdateState?.installedAdapterVersion
+                                    ) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(
+                                            text = stringResource(
+                                                R.string.claude_adapter_update_available,
+                                                adapterLatest.removePrefix("v")
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AntigravityBlue
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Button(
+                                        onClick = {
+                                            viewModel.applyCoreUpdate(context, ProviderRegistry.CORE_CLAUDE)
+                                        },
+                                        enabled = claudeUpdateState?.isUpdating != true,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            if (claudeUpdateState?.isUpdating == true) {
+                                                stringResource(
+                                                    R.string.claude_update_progress,
+                                                    ((claudeUpdateState?.updateProgress ?: 0f) * 100).toInt()
+                                                )
+                                            } else {
+                                                stringResource(R.string.claude_update_btn)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            if (claudeUpdateState?.error != null && claudeUpdateState?.isUpdating != true) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = claudeUpdateState?.error ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         } else {
                             Button(
                                 onClick = { viewModel.installClaudeCore(context) },
@@ -5571,9 +5706,11 @@ fun DeveloperSettingsPage(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val coreState by viewModel.coreUpdateState.collectAsStateWithLifecycle()
+                    val coreUpdateStates by viewModel.coreUpdateStates.collectAsStateWithLifecycle()
+                    val coreState = coreUpdateStates[ProviderRegistry.CORE_AGY]
+                        ?: CoreUpdateUiState()
                     LaunchedEffect(Unit) {
-                        if (coreState.currentVersion.isEmpty()) {
+                        if (coreState.installedVersion.isEmpty()) {
                             viewModel.checkForCoreEngineUpdate(context)
                         }
                     }
@@ -5600,7 +5737,7 @@ fun DeveloperSettingsPage(
                                     state.isChecking -> stringResource(R.string.core_update_checking)
                                     state.isUpdateAvailable -> stringResource(R.string.core_update_available, state.latestVersion ?: "")
                                     state.error != null -> stringResource(R.string.core_update_network_error)
-                                    state.currentVersion.isNotEmpty() -> stringResource(R.string.core_update_current_version, state.currentVersion)
+                                    state.installedVersion.isNotEmpty() -> stringResource(R.string.core_update_current_version, state.installedVersion)
                                     else -> stringResource(R.string.core_update_up_to_date)
                                 }
                                 Text(
@@ -5657,6 +5794,7 @@ fun DeveloperSettingsPage(
                                 onClick = {
                                     viewModel.applyCoreEngineUpdate(context)
                                 },
+                                enabled = !coreState.isUpdating,
                                 shape = RoundedCornerShape(8.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
                                 modifier = Modifier.fillMaxWidth()

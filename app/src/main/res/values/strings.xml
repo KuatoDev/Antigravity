@@ -574,6 +574,9 @@
     <string name="core_update_action_desc">Core update available</string>
     <string name="dialog_core_update_title">Core Engine Update</string>
     <string name="dialog_core_update_msg">A new core engine update (v%1$s) is available. Current version is v%2$s. Would you like to update now?</string>
+    <string name="dialog_core_update_msg_named">A new %1$s update (v%2$s) is available. Current version is v%3$s. Would you like to update now?</string>
+    <string name="dialog_core_adapter_update_msg">A new Claude ACP adapter update (v%1$s) is available. Current adapter version is v%2$s. Would you like to update now?</string>
+    <string name="core_update_updating_progress">Updating… %1$d%%</string>
 
     <string name="about_btn_telegram_channel">Telegram Channel</string>
     <string name="about_btn_telegram_community">Telegram Community</string>
@@ -937,6 +940,10 @@
     <string name="codex_install_progress">Installing Codex… %1$d%%</string>
     <string name="codex_install_failed">Codex install failed. Check Terminal Logs for the reason and try again.</string>
     <string name="codex_installed_version">Codex installed: %1$s</string>
+    <string name="codex_update_available">Update available: v%1$s</string>
+    <string name="codex_update_btn">Update Codex</string>
+    <string name="codex_update_progress">Updating Codex… %1$d%%</string>
+    <string name="codex_update_failed">Codex update failed. Check Terminal Logs for the reason and try again.</string>
     <string name="auth_mode_claude">Claude Code</string>
     <string name="auth_mode_claude_desc">Claude Code CLI, full agent with file tools and edits</string>
     <string name="claude_anthropic_key_default_name">Anthropic Key</string>
@@ -968,6 +975,11 @@
     <string name="claude_install_progress">Installing Claude… %1$d%%</string>
     <string name="claude_install_failed">Claude install failed. Check Terminal Logs for the reason and try again.</string>
     <string name="claude_installed_version">Claude installed: %1$s</string>
+    <string name="claude_update_available">Update available: v%1$s</string>
+    <string name="claude_adapter_update_available">Adapter update available: v%1$s</string>
+    <string name="claude_update_btn">Update Claude</string>
+    <string name="claude_update_progress">Updating Claude… %1$d%%</string>
+    <string name="claude_update_failed">Claude update failed. Check Terminal Logs for the reason and try again.</string>
     <plurals name="duration_days">
         <item quantity="one">%d day</item>
         <item quantity="other">%d days</item>

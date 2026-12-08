@@ -574,6 +574,9 @@
     <string name="core_update_action_desc">Pembaruan core tersedia</string>
     <string name="dialog_core_update_title">Pembaruan Core Engine</string>
     <string name="dialog_core_update_msg">Pembaruan core engine baru (v%1$s) telah tersedia. Versi saat ini adalah v%2$s. Apakah Anda ingin memperbarui sekarang?</string>
+    <string name="dialog_core_update_msg_named">Pembaruan %1$s baru (v%2$s) telah tersedia. Versi saat ini adalah v%3$s. Apakah Anda ingin memperbarui sekarang?</string>
+    <string name="dialog_core_adapter_update_msg">Pembaruan adapter ACP Claude baru (v%1$s) telah tersedia. Versi adapter saat ini adalah v%2$s. Apakah Anda ingin memperbarui sekarang?</string>
+    <string name="core_update_updating_progress">Memperbarui… %1$d%%</string>
 
     <string name="about_btn_telegram_channel">Channel Telegram</string>
     <string name="about_btn_telegram_community">Komunitas Telegram</string>
@@ -937,6 +940,10 @@
     <string name="codex_install_progress">Memasang Codex… %1$d%%</string>
     <string name="codex_install_failed">Pemasangan Codex gagal. Periksa Terminal Logs untuk alasannya lalu coba lagi.</string>
     <string name="codex_installed_version">Codex terpasang: %1$s</string>
+    <string name="codex_update_available">Pembaruan tersedia: v%1$s</string>
+    <string name="codex_update_btn">Update Codex</string>
+    <string name="codex_update_progress">Memperbarui Codex… %1$d%%</string>
+    <string name="codex_update_failed">Update Codex gagal. Periksa Terminal Logs untuk alasannya lalu coba lagi.</string>
     <string name="auth_mode_claude">Claude Code</string>
     <string name="auth_mode_claude_desc">Claude Code CLI, agen penuh dengan alat berkas dan edit</string>
     <string name="claude_anthropic_key_default_name">Key Anthropic</string>
@@ -968,6 +975,11 @@
     <string name="claude_install_progress">Memasang Claude… %1$d%%</string>
     <string name="claude_install_failed">Pemasangan Claude gagal. Periksa Terminal Logs untuk alasannya lalu coba lagi.</string>
     <string name="claude_installed_version">Claude terpasang: %1$s</string>
+    <string name="claude_update_available">Pembaruan tersedia: v%1$s</string>
+    <string name="claude_adapter_update_available">Pembaruan adapter tersedia: v%1$s</string>
+    <string name="claude_update_btn">Update Claude</string>
+    <string name="claude_update_progress">Memperbarui Claude… %1$d%%</string>
+    <string name="claude_update_failed">Update Claude gagal. Periksa Terminal Logs untuk alasannya lalu coba lagi.</string>
     <plurals name="duration_days">
         <item quantity="one">%d hari</item>
         <item quantity="other">%d hari</item>

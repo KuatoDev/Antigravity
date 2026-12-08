@@ -9,6 +9,7 @@ import id.vern.antigravity.R
 import id.vern.antigravity.install.CoreUpdateInfo
 import id.vern.antigravity.install.CoreUpdateManager
 import id.vern.antigravity.service.TerminalLine
+import id.vern.antigravity.util.AppLogger
 import id.vern.antigravity.util.AppUpdateState
 import id.vern.antigravity.util.UpdateChecker
 import kotlinx.coroutines.Dispatchers
@@ -63,11 +64,17 @@ object CoreUpdateDelegate {
         }
     }
 
+    // The agy core's update check, throttled to one manifest
+    // fetch per 15 minutes unless forced. A failed check (the
+    // manifest unreachable, or reachable without a download
+    // URL) clears any previously offered update: the top bar
+    // must never show a button a fresh check did not confirm.
+    // Every check and its result is logged to Terminal Logs.
     suspend fun checkForCoreEngineUpdate(
         context: Context,
         force: Boolean,
-        currentState: CoreEngineUpdateState
-    ): CoreEngineUpdateState? {
+        currentState: CoreUpdateUiState
+    ): CoreUpdateUiState? {
         val now = System.currentTimeMillis()
         val lastChecked = currentState.lastCheckedTime
         if (!force && lastChecked > 0 && now - lastChecked < 15 * 60 * 1000L) {
@@ -76,20 +83,45 @@ object CoreUpdateDelegate {
         val current = CoreUpdateManager.getCurrentVersion(context)
         return try {
             val updateInfo = CoreUpdateManager.checkForUpdate(context)
-            CoreEngineUpdateState(
-                isChecking = false,
-                currentVersion = current,
-                latestVersion = updateInfo.version,
-                isUpdateAvailable = updateInfo.isUpdateAvailable,
-                downloadUrl = updateInfo.url,
-                lastCheckedTime = System.currentTimeMillis(),
-                error = null
-            )
+            if (updateInfo.url.isBlank()) {
+                val line = "agy update check failed: manifest unreachable"
+                Log.w("CoreUpdateDelegate", line)
+                AppLogger.e("CoreUpdate", line)
+                currentState.copy(
+                    isChecking = false,
+                    installedVersion = current,
+                    isUpdateAvailable = false,
+                    lastCheckedTime = System.currentTimeMillis(),
+                    error = context.getString(R.string.core_update_error_network)
+                )
+            } else {
+                val line = if (updateInfo.isUpdateAvailable) {
+                    "agy update check: ${updateInfo.version} available (installed $current)"
+                } else {
+                    "agy update check: $current is current"
+                }
+                Log.d("CoreUpdateDelegate", line)
+                AppLogger.d("CoreUpdate", line)
+                CoreUpdateUiState(
+                    isChecking = false,
+                    installedVersion = current,
+                    latestVersion = updateInfo.version,
+                    isUpdateAvailable = updateInfo.isUpdateAvailable,
+                    downloadUrl = updateInfo.url,
+                    sha512 = updateInfo.sha512,
+                    lastCheckedTime = System.currentTimeMillis(),
+                    error = null
+                )
+            }
         } catch (e: Exception) {
-            Log.w("CoreUpdateDelegate", "Failed checking core engine update: ${e.message}")
+            val line = "agy update check failed: ${e.message}"
+            Log.w("CoreUpdateDelegate", line)
+            AppLogger.e("CoreUpdate", line)
             currentState.copy(
                 isChecking = false,
-                currentVersion = current,
+                installedVersion = current,
+                isUpdateAvailable = false,
+                lastCheckedTime = System.currentTimeMillis(),
                 error = e.message ?: context.getString(R.string.core_update_error_network)
             )
         }
@@ -97,19 +129,25 @@ object CoreUpdateDelegate {
 
     suspend fun applyCoreEngineUpdate(
         context: Context,
-        state: CoreEngineUpdateState,
+        state: CoreUpdateUiState,
         onOutputLine: (TerminalLine) -> Unit,
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
     ) {
         val latestVer = state.latestVersion ?: return
         val url = state.downloadUrl ?: return
+        // The manifest SHA-512 must ride along: downloadAndApply
+        // fails closed without it, so dropping it here (as this
+        // construction once did) made every agy update refuse
+        // itself as unverified.
         val updateInfo = CoreUpdateInfo(
             version = latestVer,
             url = url,
-            currentVersion = state.currentVersion,
+            sha512 = state.sha512,
+            currentVersion = state.installedVersion,
             isUpdateAvailable = true
         )
+        AppLogger.d("CoreUpdate", "agy update started: ${state.installedVersion} -> $latestVer")
 
         val result = CoreUpdateManager.downloadAndApply(context, updateInfo) { progress, step ->
             onOutputLine(TerminalLine(text = step, isError = false))
@@ -117,10 +155,12 @@ object CoreUpdateDelegate {
 
         if (result.isSuccess) {
             val newVer = result.getOrNull() ?: latestVer
+            AppLogger.d("CoreUpdate", "agy update finished: $newVer installed")
             onOutputLine(TerminalLine(text = context.getString(R.string.core_update_success, newVer), isError = false))
             onSuccess(newVer)
         } else {
             val err = result.exceptionOrNull()?.message ?: context.getString(R.string.core_update_error_unknown)
+            AppLogger.e("CoreUpdate", "agy update failed: $err")
             onOutputLine(TerminalLine(text = context.getString(R.string.core_update_failed, err), isError = true))
             onError(err)
         }

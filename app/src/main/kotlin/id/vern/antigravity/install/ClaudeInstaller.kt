@@ -20,13 +20,15 @@ import org.json.JSONObject
 // app's own launcher + LD_PRELOAD shims.
 //
 // The binary (~240 MB) comes from Anthropic's release channel
-// (downloads.claude.ai/claude-code-releases), version-pinned
-// (PINNED_VERSION, bumped deliberately), SHA-256 verified against
-// the checksum in Anthropic's manifest.json before install. The
-// adapter (agentclientprotocol/claude-agent-acp, a standalone
-// executable that needs no Node.js — verified 8 Dec 2026) comes
-// from its GitHub Releases, version-pinned, SHA-256 verified
-// against the asset digest from the Releases API; only the
+// (downloads.claude.ai/claude-code-releases); PINNED_VERSION is
+// the minimum/default for first install, and the top-bar update
+// flow may move beyond it only to a release whose SHA-256
+// verifies against the checksum in Anthropic's manifest.json
+// before install. The adapter (agentclientprotocol/
+// claude-agent-acp, a standalone executable that needs no
+// Node.js — verified 8 Dec 2026) comes from its GitHub
+// Releases under the same rule, SHA-256 verified against the
+// asset digest from the Releases API; only the
 // adapter member is extracted, not the Claude CLI bundled beside
 // it, so the two stay independently pinned and verified. Both
 // downloads fail closed when the metadata carries no hash —
@@ -60,20 +62,23 @@ import org.json.JSONObject
 object ClaudeInstaller {
     private const val TAG = "ClaudeInstaller"
 
-    // Pinned Claude Code release, verified 8 Dec 2026 (latest at
-    // the time; the adapter needs >= 2.1.328). Bump deliberately
-    // after checking the new release's manifest.
+    // Minimum/default Claude Code release for first install,
+    // verified 8 Dec 2026 (latest at the time; the adapter needs
+    // >= 2.1.328). The update flow may install a newer
+    // hash-verified release; install() never downgrades.
     const val PINNED_VERSION = "2.1.339"
     private const val DOWNLOAD_BASE = "https://downloads.claude.ai/claude-code-releases"
     private const val PLATFORM = "linux-arm64"
     private const val MIN_BINARY_BYTES = 100_000_000L
 
-    // Pinned ACP adapter release, verified 8 Dec 2026. The glibc
-    // arm64 archive: the adapter runs through the app's glibc
-    // loader like the Claude binary itself.
+    // Minimum/default ACP adapter release, verified 8 Dec 2026.
+    // The glibc arm64 archive: the adapter runs through the app's
+    // glibc loader like the Claude binary itself.
     const val ADAPTER_PINNED_VERSION = "v0.115.1"
     private const val ADAPTER_RELEASES_API =
         "https://api.github.com/repos/agentclientprotocol/claude-agent-acp/releases/tags/"
+    private const val ADAPTER_RELEASES_LATEST_API =
+        "https://api.github.com/repos/agentclientprotocol/claude-agent-acp/releases/latest"
     private const val ADAPTER_ASSET_NAME = "claude-agent-acp-linux-arm64.tar.gz"
     private const val ADAPTER_MEMBER_NAME = "claude-agent-acp"
     private const val MIN_ADAPTER_BYTES = 50_000_000L
@@ -113,7 +118,7 @@ object ClaudeInstaller {
         return if (verFile.isFile) verFile.readText().trim() else ""
     }
 
-    private fun getInstalledAdapterVersion(context: Context): String {
+    fun getInstalledAdapterVersion(context: Context): String {
         val verFile = File(claudeDir(context), ".adapter_version")
         return if (verFile.isFile) verFile.readText().trim() else ""
     }
@@ -204,27 +209,189 @@ object ClaudeInstaller {
         return env
     }
 
-    // Installs the pinned Claude core, or reports success at once
-    // when it is already installed. Progress is a 0..1 fraction;
-    // labels shown in the UI come from string resources, never
-    // from here. Every failure path logs the reason (never a key
-    // value) and leaves any previously installed binary in place.
+    // The newest upstream versions the update flow may move to.
+    // Either side is null when its check failed; a null side is
+    // never offered as an update (fail quiet, never false).
+    data class LatestVersions(
+        val claude: String?,
+        val adapter: String?
+    )
+
+    // True when [candidate] is a strictly newer version than
+    // [installed]. Claude versions look like "2.1.339", adapter
+    // tags like "v0.115.1"; the prefix is stripped and dotted
+    // numbers compared. Anything unparseable compares as not
+    // newer, so a malformed version can never offer a false
+    // update.
+    fun isNewerVersion(candidate: String, installed: String): Boolean {
+        fun parts(version: String): List<Int> =
+            version.trim().removePrefix("v")
+                .split(".").mapNotNull { it.takeWhile { ch -> ch.isDigit() }.toIntOrNull() }
+        val candidateParts = parts(candidate)
+        val installedParts = parts(installed)
+        if (candidateParts.isEmpty() || installedParts.isEmpty()) return false
+        val maxLen = maxOf(candidateParts.size, installedParts.size)
+        for (i in 0 until maxLen) {
+            val c = candidateParts.getOrElse(i) { 0 }
+            val v = installedParts.getOrElse(i) { 0 }
+            if (c > v) return true
+            if (c < v) return false
+        }
+        return false
+    }
+
+    // Reads the newest Claude and adapter versions. Claude's
+    // release channel serves the latest version as a plain-text
+    // file (the official install.sh reads the same URL and
+    // refuses anything that is not a version number, and so
+    // does this); the adapter's latest comes from its GitHub
+    // Releases, and is only reported when the release carries
+    // the ARM64 asset with a SHA-256 digest. Every outcome is
+    // logged; no key value is ever involved here.
+    fun fetchLatestVersions(): LatestVersions {
+        var latestClaude: String? = null
+        val (claudeCode, claudeBody) = NetworkDownloader.httpGetString("$DOWNLOAD_BASE/latest")
+        val claudeVersion = claudeBody?.trim().orEmpty()
+        if (claudeCode in 200..299 && claudeVersion.matches(Regex("""\d+\.\d+\.\d+"""))) {
+            latestClaude = claudeVersion
+            val line = "Claude update check: latest release is $claudeVersion"
+            Log.d(TAG, line)
+            AppLogger.d(TAG, line)
+        } else {
+            val line = "Claude update check failed: could not read latest version (HTTP $claudeCode)"
+            Log.w(TAG, line)
+            AppLogger.e(TAG, line)
+        }
+        var latestAdapter: String? = null
+        val (adapterCode, adapterBody) = NetworkDownloader.httpGetString(ADAPTER_RELEASES_LATEST_API)
+        if (adapterCode !in 200..299 || adapterBody.isNullOrBlank()) {
+            val line = "Claude adapter update check failed: could not read latest release (HTTP $adapterCode)"
+            Log.w(TAG, line)
+            AppLogger.e(TAG, line)
+        } else {
+            try {
+                val release = JSONObject(adapterBody)
+                val tag = release.optString("tag_name").trim()
+                val assets = release.optJSONArray("assets")
+                var assetOk = false
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        if (asset.optString("name") != ADAPTER_ASSET_NAME) continue
+                        assetOk = asset.optString("browser_download_url").isNotBlank() &&
+                            asset.optString("digest").removePrefix("sha256:")
+                                .trim().isNotBlank()
+                        break
+                    }
+                }
+                if (tag.isNotBlank() && assetOk) {
+                    latestAdapter = tag
+                    val line = "Claude adapter update check: latest release is $tag"
+                    Log.d(TAG, line)
+                    AppLogger.d(TAG, line)
+                } else {
+                    val line = "Claude adapter update check failed: latest release has no verified $ADAPTER_ASSET_NAME asset"
+                    Log.w(TAG, line)
+                    AppLogger.e(TAG, line)
+                }
+            } catch (e: Exception) {
+                val line = "Claude adapter update check failed: metadata does not parse: ${e.message}"
+                Log.w(TAG, line)
+                AppLogger.e(TAG, line)
+            }
+        }
+        return LatestVersions(latestClaude, latestAdapter)
+    }
+
+    // Installs the pinned Claude core, or reports success at
+    // once when the pin (or anything newer, installed through
+    // the update flow) is already on the device — install never
+    // downgrades either half of the pair. Progress is a 0..1
+    // fraction; labels shown in the UI come from string
+    // resources, never from here. Every failure path logs the
+    // reason (never a key value) and leaves any previously
+    // installed binary in place.
     suspend fun install(
         context: Context,
         onProgress: (Float) -> Unit = {}
     ): Result<String> {
+        val installed = getInstalledVersion(context)
+        val claudeTarget =
+            if (installed.isBlank() || isNewerVersion(PINNED_VERSION, installed)) {
+                PINNED_VERSION
+            } else {
+                installed
+            }
+        val installedAdapter = getInstalledAdapterVersion(context)
+        val adapterTarget =
+            if (installedAdapter.isBlank() ||
+                isNewerVersion(ADAPTER_PINNED_VERSION, installedAdapter)
+            ) {
+                ADAPTER_PINNED_VERSION
+            } else {
+                installedAdapter
+            }
+        return applyVersions(context, claudeTarget, adapterTarget, onProgress)
+    }
+
+    // Updates the installed Claude core toward [latest]: the
+    // binary and the adapter move together in one flow, each
+    // only when its latest is strictly newer than what is
+    // installed, so the pair stays compatible (the adapter
+    // needs Claude >= 2.1.328; updating the binary without
+    // offering the adapter could strand an old adapter against
+    // a new binary). An adapter failure stays non-fatal, as on
+    // install: the driver falls back to `claude -p` turns and
+    // the next update retries it.
+    suspend fun update(
+        context: Context,
+        latest: LatestVersions,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> {
+        val installed = getInstalledVersion(context)
+        val installedAdapter = getInstalledAdapterVersion(context)
+        val claudeTarget = latest.claude
+            ?.takeIf { isNewerVersion(it, installed) } ?: installed
+        val adapterTarget = latest.adapter
+            ?.takeIf { isNewerVersion(it, installedAdapter) } ?: installedAdapter
+        if (claudeTarget == installed && adapterTarget == installedAdapter) {
+            val line = "Claude update skipped: Claude $installed / adapter " +
+                "$installedAdapter already current"
+            Log.d(TAG, line)
+            AppLogger.d(TAG, line)
+            return Result.success(installed)
+        }
+        val line = "Claude update started: Claude $installed -> $claudeTarget, " +
+            "adapter $installedAdapter -> $adapterTarget"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        return applyVersions(context, claudeTarget, adapterTarget, onProgress)
+    }
+
+    // Brings the installed pair to the target versions:
+    // downloads and verifies whichever half is not already at
+    // its target, refreshes the launcher/shims from the APK,
+    // merges settings, links the native launcher, and smoke
+    // tests through the launcher, rolling the previous Claude
+    // binary back in when the smoke test fails.
+    private suspend fun applyVersions(
+        context: Context,
+        claudeVersion: String,
+        adapterVersion: String,
+        onProgress: (Float) -> Unit
+    ): Result<String> {
         val binaryCurrent = claudeBinary(context).isFile &&
-            getInstalledVersion(context) == PINNED_VERSION
+            getInstalledVersion(context) == claudeVersion
         val adapterCurrent = adapterBinary(context).isFile &&
-            getInstalledAdapterVersion(context) == ADAPTER_PINNED_VERSION
+            getInstalledAdapterVersion(context) == adapterVersion
         if (binaryCurrent && adapterCurrent && launcherBinary(context).isFile) {
             // Still refresh the launcher/shims from the APK: they
             // are compiled in and must match this build.
             deployNativeHelpers(context)
-            val line = "Claude $PINNED_VERSION already installed"
+            val line = "Claude $claudeVersion already installed"
             Log.d(TAG, line)
             AppLogger.d(TAG, line)
-            return Result.success(PINNED_VERSION)
+            return Result.success(claudeVersion)
         }
         val claudeBin = claudeBinary(context)
         val backupFile = File(claudeDir(context), "bin/claude.bak")
@@ -237,7 +404,7 @@ object ClaudeInstaller {
                 return Result.failure(Exception("Claude launcher is missing from this build"))
             }
             if (!binaryCurrent) {
-                installClaudeBinary(context, onProgress)?.let { failure ->
+                installClaudeBinary(context, claudeVersion, onProgress)?.let { failure ->
                     return Result.failure(failure)
                 }
             } else {
@@ -245,8 +412,9 @@ object ClaudeInstaller {
             }
             if (!adapterCurrent) {
                 // Non-fatal: the driver falls back to `claude -p`
-                // turns and the next install retries the adapter.
-                installAdapter(context, onProgress)
+                // turns and the next install/update retries the
+                // adapter.
+                installAdapter(context, adapterVersion, onProgress)
             } else {
                 onProgress(0.85f)
             }
@@ -269,14 +437,18 @@ object ClaudeInstaller {
                 return Result.failure(Exception("Claude smoke test failed: $verifyOut"))
             }
             if (backupFile.exists()) backupFile.delete()
-            File(claudeDir(context), ".claude_version").writeText(PINNED_VERSION)
-            val line = "Claude installed: $PINNED_VERSION ($verifyOut)" +
-                if (isAdapterInstalled(context)) ", ACP adapter $ADAPTER_PINNED_VERSION"
-                else ", ACP adapter missing (claude -p fallback)"
+            File(claudeDir(context), ".claude_version").writeText(claudeVersion)
+            val installedAdapter = getInstalledAdapterVersion(context)
+            val line = "Claude installed: $claudeVersion ($verifyOut)" +
+                if (isAdapterInstalled(context) && installedAdapter.isNotBlank()) {
+                    ", ACP adapter $installedAdapter"
+                } else {
+                    ", ACP adapter missing (claude -p fallback)"
+                }
             Log.d(TAG, line)
             AppLogger.d(TAG, line)
             onProgress(1.0f)
-            return Result.success(PINNED_VERSION)
+            return Result.success(claudeVersion)
         } catch (e: Exception) {
             Log.e(TAG, "Error installing Claude: ${e.message}", e)
             AppLogger.e(TAG, "Claude install failed: ${e.message}")
@@ -315,10 +487,12 @@ object ClaudeInstaller {
         return true
     }
 
-    // Downloads and installs the stock Claude binary. Returns the
-    // failure to report, or null on success.
+    // Downloads and installs the stock Claude binary at
+    // [version]. Returns the failure to report, or null on
+    // success.
     private fun installClaudeBinary(
         context: Context,
+        version: String,
         onProgress: (Float) -> Unit
     ): Exception? {
         val cacheDir = context.cacheDir
@@ -326,10 +500,10 @@ object ClaudeInstaller {
         val claudeBin = claudeBinary(context)
         val backupFile = File(claudeDir(context), "bin/claude.bak")
         onProgress(0.10f)
-        val manifestUrl = "$DOWNLOAD_BASE/$PINNED_VERSION/manifest.json"
+        val manifestUrl = "$DOWNLOAD_BASE/$version/manifest.json"
         val (code, jsonStr) = NetworkDownloader.httpGetString(manifestUrl)
         if (code !in 200..299 || jsonStr.isNullOrBlank()) {
-            val line = "Claude install failed: could not read manifest for $PINNED_VERSION (HTTP $code)"
+            val line = "Claude install failed: could not read manifest for $version (HTTP $code)"
             Log.w(TAG, line)
             AppLogger.e(TAG, line)
             return Exception("Could not read the Claude release manifest")
@@ -346,12 +520,12 @@ object ClaudeInstaller {
         // Fail closed when the manifest carries no checksum: an
         // unverified binary is never installed.
         if (expectedSha256.isNullOrBlank()) {
-            val line = "Claude install failed: manifest for $PINNED_VERSION carries no $PLATFORM checksum; refusing to install unverified binary"
+            val line = "Claude install failed: manifest for $version carries no $PLATFORM checksum; refusing to install unverified binary"
             Log.w(TAG, line)
             AppLogger.e(TAG, line)
             return Exception("Claude release manifest carries no SHA-256 checksum; refusing to install unverified binary")
         }
-        val binaryUrl = "$DOWNLOAD_BASE/$PINNED_VERSION/$PLATFORM/claude"
+        val binaryUrl = "$DOWNLOAD_BASE/$version/$PLATFORM/claude"
         val downloaded = NetworkDownloader.downloadWithResume(
             url = binaryUrl,
             dest = stagingFile,
@@ -400,11 +574,13 @@ object ClaudeInstaller {
         return null
     }
 
-    // Downloads and installs the ACP adapter. Best-effort: every
-    // failure logs its reason and returns, leaving the driver on
-    // the `claude -p` fallback until a later install succeeds.
+    // Downloads and installs the ACP adapter at [version].
+    // Best-effort: every failure logs its reason and returns,
+    // leaving the driver on the `claude -p` fallback until a
+    // later install/update succeeds.
     private fun installAdapter(
         context: Context,
+        version: String,
         onProgress: (Float) -> Unit
     ) {
         val cacheDir = context.cacheDir
@@ -413,10 +589,10 @@ object ClaudeInstaller {
         try {
             onProgress(0.65f)
             val (code, jsonStr) = NetworkDownloader.httpGetString(
-                ADAPTER_RELEASES_API + ADAPTER_PINNED_VERSION
+                ADAPTER_RELEASES_API + version
             )
             if (code !in 200..299 || jsonStr.isNullOrBlank()) {
-                val line = "Claude ACP adapter install skipped: could not read release $ADAPTER_PINNED_VERSION (HTTP $code); claude -p fallback stays active"
+                val line = "Claude ACP adapter install skipped: could not read release $version (HTTP $code); claude -p fallback stays active"
                 Log.w(TAG, line)
                 AppLogger.e(TAG, line)
                 return
@@ -435,7 +611,7 @@ object ClaudeInstaller {
                 }
             }
             if (downloadUrl.isNullOrBlank()) {
-                val line = "Claude ACP adapter install skipped: release $ADAPTER_PINNED_VERSION has no $ADAPTER_ASSET_NAME asset; claude -p fallback stays active"
+                val line = "Claude ACP adapter install skipped: release $version has no $ADAPTER_ASSET_NAME asset; claude -p fallback stays active"
                 Log.w(TAG, line)
                 AppLogger.e(TAG, line)
                 return
@@ -443,7 +619,7 @@ object ClaudeInstaller {
             // Fail closed when the release API carries no digest:
             // an unverified adapter is never installed.
             if (expectedSha256.isNullOrBlank()) {
-                val line = "Claude ACP adapter install skipped: release $ADAPTER_PINNED_VERSION carries no SHA-256 digest; refusing to install unverified adapter"
+                val line = "Claude ACP adapter install skipped: release $version carries no SHA-256 digest; refusing to install unverified adapter"
                 Log.w(TAG, line)
                 AppLogger.e(TAG, line)
                 return
@@ -516,8 +692,8 @@ object ClaudeInstaller {
             adapterBin.parentFile?.mkdirs()
             stagingFile.copyTo(adapterBin, overwrite = true)
             makeExecutable(adapterBin)
-            File(claudeDir(context), ".adapter_version").writeText(ADAPTER_PINNED_VERSION)
-            val line = "Claude ACP adapter installed: $ADAPTER_PINNED_VERSION"
+            File(claudeDir(context), ".adapter_version").writeText(version)
+            val line = "Claude ACP adapter installed: $version"
             Log.d(TAG, line)
             AppLogger.d(TAG, line)
         } catch (e: Exception) {

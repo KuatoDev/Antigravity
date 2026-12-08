@@ -123,12 +123,25 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class CoreEngineUpdateState(
+// One installable core's update state — the single source the
+// chat top bar button and the Settings sections both read, so
+// they can never disagree. Keyed by core id in
+// AntigravityViewModel.coreUpdateStates. downloadUrl/sha512 are
+// the agy manifest payload; latestAdapterVersion is Claude's
+// ACP adapter half of its pair. A failed check clears
+// isUpdateAvailable: the button only ever shows what a fresh
+// check confirmed.
+data class CoreUpdateUiState(
     val isChecking: Boolean = false,
-    val currentVersion: String = "",
+    val installedVersion: String = "",
     val latestVersion: String? = null,
+    val installedAdapterVersion: String = "",
+    val latestAdapterVersion: String? = null,
     val isUpdateAvailable: Boolean = false,
+    val isUpdating: Boolean = false,
+    val updateProgress: Float = 0f,
     val downloadUrl: String? = null,
+    val sha512: String = "",
     val lastCheckedTime: Long = 0L,
     val error: String? = null
 )
@@ -201,6 +214,9 @@ data class TokenUsageStats(
 class AntigravityViewModel : ViewModel() {
 
     companion object {
+        // Minimum gap between per-core update checks (agy's
+        // delegate throttles its manifest fetch the same way).
+        const val CORE_UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000L
         const val PREFS_NAME = "antigravity_prefs"
         const val KEY_THEME_MODE = "ag_theme_mode"
         const val KEY_ACCENT_COLOR = "ag_accent_color"
@@ -297,8 +313,15 @@ class AntigravityViewModel : ViewModel() {
     private val mutableCoreCapabilities = MutableStateFlow<Set<CoreCapability>>(emptySet())
     val coreCapabilities: StateFlow<Set<CoreCapability>> = mutableCoreCapabilities.asStateFlow()
 
+    // The active core's id, kept beside its capability set so
+    // per-core surfaces (the top bar update button) can pick
+    // their slice of per-core state reactively.
+    private val mutableActiveCoreId = MutableStateFlow(ProviderRegistry.CORE_AGY)
+    val activeCoreId: StateFlow<String> = mutableActiveCoreId.asStateFlow()
+
     private fun refreshCoreCapabilities(context: Context) {
         mutableCoreCapabilities.value = ProviderRegistry.currentCapabilities(context)
+        mutableActiveCoreId.value = AuthModeStore.getActiveCore(context)
     }
     val planReviewPolicy: StateFlow<String> = settingsPreferencesDelegate.planReviewPolicy
     val browserJsPolicy: StateFlow<String> = settingsPreferencesDelegate.browserJsPolicy
@@ -1025,6 +1048,7 @@ class AntigravityViewModel : ViewModel() {
         // Muse restores the core together with the mode.
         AuthModeStore.setActiveCore(context, ProviderRegistry.CORE_AGY)
         refreshCoreCapabilities(context)
+        checkCoreUpdates(context)
         refreshActiveGeminiKeyName(context)
         modelProbeJob?.cancel()
         mutableModelProbeEntries.value = emptyMap()
@@ -1070,6 +1094,7 @@ class AntigravityViewModel : ViewModel() {
     fun setActiveProviderCore(context: Context, coreId: String) {
         if (!AuthModeStore.setActiveCore(context, coreId)) return
         refreshCoreCapabilities(context)
+        checkCoreUpdates(context)
         if (coreId == ProviderRegistry.CORE_CLAUDE) {
             modelProbeJob?.cancel()
             mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
@@ -1185,6 +1210,18 @@ class AntigravityViewModel : ViewModel() {
                 onSuccess = { CodexInstaller.InstallState.Installed(it) },
                 onFailure = { CodexInstaller.InstallState.Failed(it.message ?: "install failed") }
             )
+            result.onSuccess { version ->
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(
+                        installedVersion = version,
+                        isUpdateAvailable = it.latestVersion?.let { latest ->
+                            CodexInstaller.isNewerVersion(latest, version)
+                        } ?: false,
+                        error = null
+                    )
+                }
+                checkCodexCoreUpdate(context, force = false)
+            }
         }
     }
 
@@ -1209,6 +1246,23 @@ class AntigravityViewModel : ViewModel() {
                 onSuccess = { ClaudeInstaller.InstallState.Installed(it) },
                 onFailure = { ClaudeInstaller.InstallState.Failed(it.message ?: "install failed") }
             )
+            result.onSuccess { version ->
+                val installedAdapter = ClaudeInstaller.getInstalledAdapterVersion(context)
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(
+                        installedVersion = version,
+                        isUpdateAvailable =
+                            (it.latestVersion?.let { latest ->
+                                ClaudeInstaller.isNewerVersion(latest, version)
+                            } ?: false) ||
+                                (it.latestAdapterVersion?.let { latestAdapter ->
+                                    ClaudeInstaller.isNewerVersion(latestAdapter, installedAdapter)
+                                } ?: false),
+                        error = null
+                    )
+                }
+                checkClaudeCoreUpdate(context, force = false)
+            }
         }
     }
 
@@ -1549,7 +1603,7 @@ class AntigravityViewModel : ViewModel() {
             context = context,
             scope = viewModelScope,
             onCheckUpdates = {
-                checkForCoreEngineUpdate(it)
+                checkCoreUpdates(it)
                 checkForOtaUpdates(it)
             },
             onAccountChangeDetected = { email ->
@@ -1838,7 +1892,11 @@ class AntigravityViewModel : ViewModel() {
         mutableOpenTerminalRequest.value = null
     }
 
-    val coreUpdateState = MutableStateFlow(CoreEngineUpdateState())
+    // Per-core update state for every installable core (agy,
+    // Codex, Claude), keyed by core id. The chat top bar reads
+    // the active core's slice; Settings reads each core's own.
+    // Muse direct-API has no entry and never gets a button.
+    val coreUpdateStates = MutableStateFlow<Map<String, CoreUpdateUiState>>(emptyMap())
 
     val otaState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
 
@@ -1864,27 +1922,200 @@ class AntigravityViewModel : ViewModel() {
         otaState.value = AppUpdateState.Idle
     }
 
+    private fun coreUpdateStateFor(coreId: String): CoreUpdateUiState =
+        coreUpdateStates.value[coreId] ?: CoreUpdateUiState()
+
+    private fun setCoreUpdateState(coreId: String, state: CoreUpdateUiState) {
+        coreUpdateStates.value = coreUpdateStates.value + (coreId to state)
+    }
+
+    private fun updateCoreUpdateState(
+        coreId: String,
+        transform: (CoreUpdateUiState) -> CoreUpdateUiState
+    ) {
+        setCoreUpdateState(coreId, transform(coreUpdateStateFor(coreId)))
+    }
+
+    // Checks every installed installable core for an update,
+    // each throttled to one network check per 15 minutes
+    // unless forced. Triggered on chat start, on activity
+    // resume, on core/auth switch, and when the Settings
+    // account page composes. A core that is not installed is
+    // not checked (its Settings section offers install, not
+    // update); a failed check clears that core's update flag
+    // so no false button ever shows.
+    fun checkCoreUpdates(context: Context, force: Boolean = false) {
+        checkAgyCoreUpdate(context, force)
+        checkCodexCoreUpdate(context, force)
+        checkClaudeCoreUpdate(context, force)
+    }
+
+    // The agy-only check the Developer settings section drives
+    // (its Check button forces). Same state map, same throttle.
     fun checkForCoreEngineUpdate(context: Context, force: Boolean = false) {
-        val current = CoreUpdateManager.getCurrentVersion(context)
-        coreUpdateState.value = coreUpdateState.value.copy(
-            isChecking = true,
-            currentVersion = current,
-            error = null
-        )
+        checkAgyCoreUpdate(context, force)
+    }
+
+    private fun checkAgyCoreUpdate(context: Context, force: Boolean) {
+        val current = coreUpdateStateFor(ProviderRegistry.CORE_AGY)
+        if (current.isChecking || current.isUpdating) return
+        updateCoreUpdateState(ProviderRegistry.CORE_AGY) {
+            it.copy(
+                isChecking = true,
+                installedVersion = CoreUpdateManager.getCurrentVersion(context),
+                error = null
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val updated = CoreUpdateDelegate.checkForCoreEngineUpdate(context, force, coreUpdateState.value)
-            if (updated != null) {
-                coreUpdateState.value = updated
+            val result = CoreUpdateDelegate.checkForCoreEngineUpdate(
+                context, force, coreUpdateStateFor(ProviderRegistry.CORE_AGY)
+            )
+            if (result != null) {
+                // Keep any in-flight update flags the check
+                // snapshot predates.
+                val latest = coreUpdateStateFor(ProviderRegistry.CORE_AGY)
+                setCoreUpdateState(
+                    ProviderRegistry.CORE_AGY,
+                    result.copy(
+                        isUpdating = latest.isUpdating,
+                        updateProgress = latest.updateProgress
+                    )
+                )
             } else {
-                coreUpdateState.value = coreUpdateState.value.copy(isChecking = false)
+                // Throttled: nothing was checked.
+                updateCoreUpdateState(ProviderRegistry.CORE_AGY) {
+                    it.copy(isChecking = false)
+                }
             }
         }
     }
 
+    private fun checkCodexCoreUpdate(context: Context, force: Boolean) {
+        if (!CodexInstaller.isInstalled(context)) return
+        val current = coreUpdateStateFor(ProviderRegistry.CORE_CODEX)
+        if (current.isChecking || current.isUpdating) return
+        val now = System.currentTimeMillis()
+        if (!force && current.lastCheckedTime > 0 &&
+            now - current.lastCheckedTime < CORE_UPDATE_CHECK_INTERVAL_MS
+        ) {
+            return
+        }
+        updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+            it.copy(isChecking = true, installedVersion = CodexInstaller.getInstalledVersion(context))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val installed = CodexInstaller.getInstalledVersion(context)
+            val latest = CodexInstaller.fetchLatestRelease()
+            if (latest == null) {
+                // fetchLatestRelease already logged the failure.
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(
+                        isChecking = false,
+                        installedVersion = installed,
+                        isUpdateAvailable = false,
+                        lastCheckedTime = System.currentTimeMillis(),
+                        error = context.getString(R.string.core_update_error_network)
+                    )
+                }
+                return@launch
+            }
+            val available = CodexInstaller.isNewerVersion(latest.version, installed)
+            val line = if (available) {
+                "Codex update check: ${latest.version} available (installed $installed)"
+            } else {
+                "Codex update check: $installed is current"
+            }
+            AppLogger.d("CoreUpdate", line)
+            updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                it.copy(
+                    isChecking = false,
+                    installedVersion = installed,
+                    latestVersion = latest.version,
+                    isUpdateAvailable = available,
+                    lastCheckedTime = System.currentTimeMillis(),
+                    error = null
+                )
+            }
+        }
+    }
+
+    private fun checkClaudeCoreUpdate(context: Context, force: Boolean) {
+        if (!ClaudeInstaller.isInstalled(context)) return
+        val current = coreUpdateStateFor(ProviderRegistry.CORE_CLAUDE)
+        if (current.isChecking || current.isUpdating) return
+        val now = System.currentTimeMillis()
+        if (!force && current.lastCheckedTime > 0 &&
+            now - current.lastCheckedTime < CORE_UPDATE_CHECK_INTERVAL_MS
+        ) {
+            return
+        }
+        updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+            it.copy(isChecking = true, installedVersion = ClaudeInstaller.getInstalledVersion(context))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val installed = ClaudeInstaller.getInstalledVersion(context)
+            val installedAdapter = ClaudeInstaller.getInstalledAdapterVersion(context)
+            val latest = ClaudeInstaller.fetchLatestVersions()
+            if (latest.claude == null && latest.adapter == null) {
+                // fetchLatestVersions already logged both failures.
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(
+                        isChecking = false,
+                        installedVersion = installed,
+                        installedAdapterVersion = installedAdapter,
+                        isUpdateAvailable = false,
+                        lastCheckedTime = System.currentTimeMillis(),
+                        error = context.getString(R.string.core_update_error_network)
+                    )
+                }
+                return@launch
+            }
+            val claudeAvailable = latest.claude != null &&
+                ClaudeInstaller.isNewerVersion(latest.claude, installed)
+            val adapterAvailable = latest.adapter != null &&
+                ClaudeInstaller.isNewerVersion(latest.adapter, installedAdapter)
+            val available = claudeAvailable || adapterAvailable
+            val line = if (available) {
+                "Claude update check: Claude ${latest.claude} / adapter " +
+                    "${latest.adapter} available (installed $installed / $installedAdapter)"
+            } else {
+                "Claude update check: $installed / adapter $installedAdapter is current"
+            }
+            AppLogger.d("CoreUpdate", line)
+            updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                it.copy(
+                    isChecking = false,
+                    installedVersion = installed,
+                    latestVersion = latest.claude,
+                    installedAdapterVersion = installedAdapter,
+                    latestAdapterVersion = latest.adapter,
+                    isUpdateAvailable = available,
+                    lastCheckedTime = System.currentTimeMillis(),
+                    error = null
+                )
+            }
+        }
+    }
+
+    // Runs the given core's update flow. Muse (and any unknown
+    // core) is a no-op: direct-API has no core binary to update.
+    fun applyCoreUpdate(context: Context, coreId: String) {
+        when (coreId) {
+            ProviderRegistry.CORE_AGY -> applyCoreEngineUpdate(context)
+            ProviderRegistry.CORE_CODEX -> applyCodexCoreUpdate(context)
+            ProviderRegistry.CORE_CLAUDE -> applyClaudeCoreUpdate(context)
+            else -> AppLogger.d("CoreUpdate", "Update ignored for core $coreId: no core binary")
+        }
+    }
+
     fun applyCoreEngineUpdate(context: Context) {
-        val state = coreUpdateState.value
+        val state = coreUpdateStateFor(ProviderRegistry.CORE_AGY)
+        if (state.isUpdating) return
         val latestVer = state.latestVersion ?: return
-        val url = state.downloadUrl ?: return
+        if (state.downloadUrl.isNullOrBlank()) return
+        updateCoreUpdateState(ProviderRegistry.CORE_AGY) {
+            it.copy(isUpdating = true, updateProgress = 0f, error = null)
+        }
 
         val initialLines = listOf(
             TerminalLine(text = "$ " + context.getString(R.string.core_update_cmd_title), isCommand = true),
@@ -1909,11 +2140,16 @@ class AntigravityViewModel : ViewModel() {
                     ))
                 },
                 onSuccess = { newVer ->
-                    coreUpdateState.value = coreUpdateState.value.copy(
-                        currentVersion = newVer,
-                        isUpdateAvailable = false,
-                        latestVersion = newVer
-                    )
+                    updateCoreUpdateState(ProviderRegistry.CORE_AGY) {
+                        it.copy(
+                            installedVersion = newVer,
+                            isUpdateAvailable = false,
+                            latestVersion = newVer,
+                            isUpdating = false,
+                            updateProgress = 1f,
+                            error = null
+                        )
+                    }
                     customizationInstallerDelegate.setActiveInstallProgressDirect(activeInstallProgress.value?.copy(
                         lines = outputLines.toList(),
                         isRunning = false,
@@ -1924,6 +2160,9 @@ class AntigravityViewModel : ViewModel() {
                     }
                 },
                 onError = { err ->
+                    updateCoreUpdateState(ProviderRegistry.CORE_AGY) {
+                        it.copy(isUpdating = false, updateProgress = 0f, error = err)
+                    }
                     customizationInstallerDelegate.setActiveInstallProgressDirect(activeInstallProgress.value?.copy(
                         lines = outputLines.toList(),
                         isRunning = false,
@@ -1933,6 +2172,134 @@ class AntigravityViewModel : ViewModel() {
             )
         }
     }
+
+
+    private fun applyCodexCoreUpdate(context: Context) {
+        val state = coreUpdateStateFor(ProviderRegistry.CORE_CODEX)
+        if (state.isUpdating || codexInstallState.value is CodexInstaller.InstallState.Installing) {
+            return
+        }
+        if (!CodexInstaller.isInstalled(context)) return
+        updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+            it.copy(isUpdating = true, updateProgress = 0f, error = null)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Re-fetch at apply time: the download URL and digest
+            // must be the release's current ones, and a release
+            // that vanished since the check fails closed here.
+            val latest = CodexInstaller.fetchLatestRelease()
+            if (latest == null) {
+                AppLogger.e("CoreUpdate", "Codex update failed: latest release unreadable at apply time")
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(
+                        isUpdating = false,
+                        updateProgress = 0f,
+                        error = context.getString(R.string.codex_update_failed)
+                    )
+                }
+                return@launch
+            }
+            val result = CodexInstaller.update(context, latest) { progress ->
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(updateProgress = progress)
+                }
+            }
+            result.onSuccess { version ->
+                AppLogger.d("CoreUpdate", "Codex update finished: $version installed")
+                mutableCodexInstallState.value = CodexInstaller.InstallState.Installed(version)
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(
+                        installedVersion = version,
+                        latestVersion = version,
+                        isUpdateAvailable = false,
+                        isUpdating = false,
+                        updateProgress = 1f,
+                        error = null
+                    )
+                }
+            }.onFailure { failure ->
+                AppLogger.e("CoreUpdate", "Codex update failed: ${failure.message}")
+                updateCoreUpdateState(ProviderRegistry.CORE_CODEX) {
+                    it.copy(
+                        isUpdating = false,
+                        updateProgress = 0f,
+                        error = context.getString(R.string.codex_update_failed)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyClaudeCoreUpdate(context: Context) {
+        val state = coreUpdateStateFor(ProviderRegistry.CORE_CLAUDE)
+        if (state.isUpdating || claudeInstallState.value is ClaudeInstaller.InstallState.Installing) {
+            return
+        }
+        if (!ClaudeInstaller.isInstalled(context)) return
+        updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+            it.copy(isUpdating = true, updateProgress = 0f, error = null)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Re-fetch at apply time so the pair that installs is
+            // the current latest pair, hash-verified by the
+            // installer as on first install.
+            val latest = ClaudeInstaller.fetchLatestVersions()
+            if (latest.claude == null && latest.adapter == null) {
+                AppLogger.e("CoreUpdate", "Claude update failed: latest versions unreadable at apply time")
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(
+                        isUpdating = false,
+                        updateProgress = 0f,
+                        error = context.getString(R.string.claude_update_failed)
+                    )
+                }
+                return@launch
+            }
+            val result = ClaudeInstaller.update(context, latest) { progress ->
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(updateProgress = progress)
+                }
+            }
+            result.onSuccess { version ->
+                val installedAdapter = ClaudeInstaller.getInstalledAdapterVersion(context)
+                AppLogger.d(
+                    "CoreUpdate",
+                    "Claude update finished: $version installed, adapter $installedAdapter"
+                )
+                mutableClaudeInstallState.value = ClaudeInstaller.InstallState.Installed(version)
+                // The adapter half may still lag if its download
+                // failed non-fatally; only clear the flag when
+                // neither half is behind the latest just fetched.
+                val stillAvailable =
+                    (latest.claude != null &&
+                        ClaudeInstaller.isNewerVersion(latest.claude, version)) ||
+                        (latest.adapter != null &&
+                            ClaudeInstaller.isNewerVersion(latest.adapter, installedAdapter))
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(
+                        installedVersion = version,
+                        latestVersion = latest.claude ?: it.latestVersion,
+                        installedAdapterVersion = installedAdapter,
+                        latestAdapterVersion = latest.adapter ?: it.latestAdapterVersion,
+                        isUpdateAvailable = stillAvailable,
+                        isUpdating = false,
+                        updateProgress = 1f,
+                        error = null
+                    )
+                }
+            }.onFailure { failure ->
+                AppLogger.e("CoreUpdate", "Claude update failed: ${failure.message}")
+                updateCoreUpdateState(ProviderRegistry.CORE_CLAUDE) {
+                    it.copy(
+                        isUpdating = false,
+                        updateProgress = 0f,
+                        error = context.getString(R.string.claude_update_failed)
+                    )
+                }
+            }
+        }
+    }
+
 
     fun bootEngine(context: Context, onReady: () -> Unit) {
         viewModelScope.launch {
