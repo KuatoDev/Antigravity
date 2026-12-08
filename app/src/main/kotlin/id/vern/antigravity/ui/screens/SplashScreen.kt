@@ -61,8 +61,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -232,6 +235,24 @@ fun SplashScreen(
         ),
         label = "Dot4"
     )
+    val glowAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "SplashGlowAlpha"
+    )
+    val glowScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "SplashGlowScale"
+    )
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -251,11 +272,41 @@ fun SplashScreen(
                     .padding(24.dp)
                     .fillMaxWidth()
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.splash_logo),
-                    contentDescription = stringResource(id = R.string.app_name),
-                    modifier = Modifier.size(96.dp)
-                )
+                // Animated rainbow glow behind the logo, pulsing like the aurora.
+                Box(
+                    modifier = Modifier.size(240.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .scale(glowScale)
+                            .alpha(glowAlpha)
+                            .drawBehind {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(0xFFFF9D00),
+                                            Color(0xFFFFE600),
+                                            Color(0xFF3DDC84),
+                                            Color(0xFF00BCD4),
+                                            Color(0xFF2962FF),
+                                            Color(0xFFAA00FF),
+                                            Color(0xFFFF4081),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = size.minDimension / 2f
+                                    )
+                                )
+                            }
+                    )
+                    Image(
+                        painter = painterResource(id = R.drawable.splash_logo),
+                        contentDescription = stringResource(id = R.string.app_name),
+                        modifier = Modifier.size(96.dp)
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
