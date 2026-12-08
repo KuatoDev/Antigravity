@@ -12,11 +12,12 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
-// MUSE is a registry marker for the Muse direct-API provider only:
-// getMode/setMode store the agy auth mode (OAuth vs Gemini key) and
-// never persist MUSE. Which provider is active comes from the
-// vault's active-core pointer, not from this enum.
-enum class AuthMode { ANTIGRAVITY, GEMINI_KEY, MUSE }
+// MUSE and CODEX are registry markers for the Muse direct-API
+// provider and the Codex CLI core only: getMode/setMode store the
+// agy auth mode (OAuth vs Gemini key) and never persist them. Which
+// provider is active comes from the vault's active-core pointer,
+// not from this enum.
+enum class AuthMode { ANTIGRAVITY, GEMINI_KEY, MUSE, CODEX }
 
 // One key in the shared vault. A key is stored once and plugs into
 // any core that supports its kind (see ProviderRegistry cores): the
@@ -95,15 +96,31 @@ object AuthModeStore {
         return getActiveCore(context) == ProviderRegistry.CORE_MUSE
     }
 
+    // True when the Codex core is the active provider. The stored agy
+    // auth mode is untouched while Codex is active.
+    fun isCodexCore(context: Context): Boolean {
+        return getActiveCore(context) == ProviderRegistry.CORE_CODEX
+    }
+
+    // The default display name for a key kind, used when the user
+    // adds a key without a name and when a stored entry has a blank
+    // name. The string comes from resources, never hardcoded.
+    private fun defaultNameForKind(context: Context, kind: KeyKind): String {
+        return context.getString(
+            when (kind) {
+                KeyKind.MODEL_API_KEY -> R.string.muse_key_default_name
+                KeyKind.OPENAI_API_KEY -> R.string.codex_openai_key_default_name
+                KeyKind.OPENROUTER_API_KEY -> R.string.codex_openrouter_key_default_name
+                else -> R.string.gemini_key_default_name
+            }
+        )
+    }
+
     // All keys in the shared vault, for pickers that list them.
     fun getVaultKeys(context: Context): List<ApiKeyEntry> {
         return readVault(context).keys.map { entry ->
             if (entry.name.isBlank()) {
-                val defaultName = context.getString(
-                    if (entry.kind == KeyKind.MODEL_API_KEY) R.string.muse_key_default_name
-                    else R.string.gemini_key_default_name
-                )
-                entry.copy(name = defaultName)
+                entry.copy(name = defaultNameForKind(context, entry.kind))
             } else entry
         }
     }
@@ -191,7 +208,7 @@ object AuthModeStore {
         val entry = ApiKeyEntry(
             id = UUID.randomUUID().toString(),
             kind = kind,
-            name = name.trim().ifBlank { context.getString(R.string.gemini_key_default_name) },
+            name = name.trim().ifBlank { defaultNameForKind(context, kind) },
             key = key.trim(),
             baseUrl = baseUrl?.trim()?.ifBlank { null },
             modelOverride = modelOverride?.trim()?.ifBlank { null }
@@ -324,6 +341,50 @@ object AuthModeStore {
 
     fun hasMuseApiKey(context: Context): Boolean {
         return getMuseApiKey(context).isNotBlank()
+    }
+
+    // Codex wrappers: the codex core's view of the shared vault. The
+    // driver and the probe service read the codex core's active key
+    // through these; other cores never see it. An OpenAI key and an
+    // OpenRouter key are both Codex-compatible: the driver picks the
+    // endpoint and the config provider from the active key's kind.
+    fun getCodexKeys(context: Context): List<ApiKeyEntry> {
+        return getCompatibleKeys(context, ProviderRegistry.CORE_CODEX)
+    }
+
+    fun getActiveCodexKeyEntry(context: Context): ApiKeyEntry? {
+        return getActiveKeyForCore(context, ProviderRegistry.CORE_CODEX)
+    }
+
+    fun getActiveCodexKeyName(context: Context): String? {
+        return getActiveCodexKeyEntry(context)?.name
+    }
+
+    fun getCodexApiKey(context: Context): String {
+        return getActiveCodexKeyEntry(context)?.key ?: ""
+    }
+
+    fun addCodexApiKey(context: Context, kind: KeyKind, name: String, key: String): ApiKeyEntry {
+        require(kind == KeyKind.OPENAI_API_KEY || kind == KeyKind.OPENROUTER_API_KEY) {
+            "Codex keys are OpenAI or OpenRouter only"
+        }
+        return addApiKey(context, kind, name, key)
+    }
+
+    fun renameCodexApiKey(context: Context, id: String, newName: String): Boolean {
+        return renameApiKey(context, id, newName)
+    }
+
+    fun deleteCodexApiKey(context: Context, id: String): ApiKeyEntry? {
+        return deleteApiKey(context, id)
+    }
+
+    fun setActiveCodexApiKey(context: Context, id: String): Boolean {
+        return setActiveKeyForCore(context, ProviderRegistry.CORE_CODEX, id)
+    }
+
+    fun hasCodexApiKey(context: Context): Boolean {
+        return getCodexApiKey(context).isNotBlank()
     }
 
     fun saveGeminiApiKey(context: Context, key: String) {

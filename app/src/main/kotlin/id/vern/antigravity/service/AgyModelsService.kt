@@ -48,7 +48,11 @@ object AgyModelsService {
         lastQueryTimeMs = 0L
     }
 
-    private val MODEL_SLUG_REGEX = Regex("^[a-z][a-z0-9._-]{1,80}$")
+    // Model IDs are slugs: lowercase letters, digits, '.', '_', '-',
+    // plus '/' and ':' for OpenRouter-style vendor slugs
+    // (openai/gpt-5.6-sol, ...:free). The first character is always
+    // a letter, so a slug can never start with '/' or ':'.
+    private val MODEL_SLUG_REGEX = Regex("^[a-z][a-z0-9._/:-]{1,80}$")
     private val NON_MODEL_TOKENS = setOf(
         "error", "warning", "usage", "fetching", "loading", "status", "success", "failed", "none", "null", "default", "unknown"
     )
@@ -58,7 +62,7 @@ object AgyModelsService {
         val cleanName = displayName.trim().lowercase()
         if (cleanId.isEmpty() || cleanId in NON_MODEL_TOKENS) return false
         if (!MODEL_SLUG_REGEX.matches(cleanId)) return false
-        if (cleanId.contains("..") || cleanId.endsWith(".json") || cleanId.endsWith(".md") || cleanId.endsWith(".kt") || cleanId.endsWith(".sh")) return false
+        if (cleanId.contains("..") || cleanId.contains("//") || cleanId.endsWith("/") || cleanId.endsWith(":") || cleanId.endsWith(".json") || cleanId.endsWith(".md") || cleanId.endsWith(".kt") || cleanId.endsWith(".sh")) return false
 
         if (cleanId.startsWith("chat_") || cleanId.startsWith("chat-") || cleanName.startsWith("chat_") || cleanName.startsWith("chat-")) return false
         if (cleanId.startsWith("tab_") || cleanId.startsWith("tab-") || cleanName.startsWith("tab_") || cleanName.startsWith("tab-")) return false
@@ -557,8 +561,11 @@ object AgyModelsService {
     }
 
     fun displayNameForId(id: String): String {
-        val effort = effortSuffixOf(id)
-        val cleanId = id.replace(Regex("-tiered(?=-|$)", RegexOption.IGNORE_CASE), "")
+        // OpenRouter slugs carry a vendor prefix (openai/gpt-5.6-sol):
+        // the display name drops it and renders the model part only.
+        val unprefixed = id.substringAfterLast("/")
+        val effort = effortSuffixOf(unprefixed)
+        val cleanId = unprefixed.replace(Regex("-tiered(?=-|$)", RegexOption.IGNORE_CASE), "")
         val base = if (effort != null) {
             cleanId.substring(0, cleanId.length - effort.length - 1)
         } else {

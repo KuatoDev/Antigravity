@@ -3,8 +3,10 @@ package id.vern.antigravity.oauth
 import android.content.Context
 
 // One provider an account or key can belong to. Phase 1 registers
-// the two agy-backed providers; later phases add entries (and cores)
-// here without touching callers that only need a provider id.
+// the two agy-backed providers; Phase 2 added the Muse direct-API
+// provider and Phase 3 the Codex CLI core. Later phases add entries
+// (and cores) here without touching callers that only need a
+// provider id.
 //
 // Per-provider launch fields exist so later cores do not have to fit
 // the agy spawn shape. The Claude core (decision 8 Dec 2026) runs the
@@ -64,8 +66,18 @@ object ProviderRegistry {
     // Muse is a direct-API provider: no CLI binary, no ACP — the
     // driver calls https://api.meta.ai/v1 with a MODEL_API_KEY.
     val MUSE = ProviderInfo(id = "muse", core = CORE_MUSE, authMode = AuthMode.MUSE, baseUrl = "https://api.meta.ai/v1", keyEnvVar = "MODEL_API_KEY")
+    // Codex is a CLI core like agy, but its binary is the upstream
+    // static musl build (codex-aarch64-unknown-linux-musl.tar.gz):
+    // it execs directly, with no glibc loader in front of it, so
+    // loaderArgs stays empty. The driver runs `codex exec --json`
+    // (no ACP adapter exists as a release binary), and the auth key
+    // env var depends on the active key kind: OPENAI_API_KEY for an
+    // OpenAI key, OPENROUTER_API_KEY for an OpenRouter key (custom
+    // provider via config.toml). keyEnvVar therefore stays null
+    // here — CodexApiService.resolveEndpoint picks it per key.
+    val CODEX = ProviderInfo(id = "codex", core = CORE_CODEX, authMode = AuthMode.CODEX, baseUrl = "https://api.openai.com/v1")
 
-    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE)
+    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE, CODEX)
 
     const val CORE_AGY = "agy"
     const val CORE_CLAUDE = "claude"
@@ -94,12 +106,15 @@ object ProviderRegistry {
     fun forAuthMode(mode: AuthMode): ProviderInfo =
         providers.firstOrNull { it.authMode == mode } ?: GEMINI
 
-    // The active core decides the provider: when Muse is active the
-    // provider is Muse regardless of the stored agy auth mode (the
-    // mode is preserved while Muse is active, so switching back to
-    // agy restores it).
+    // The active core decides the provider: when Muse or Codex is
+    // active the provider is that core regardless of the stored agy
+    // auth mode (the mode is preserved while another core is active,
+    // so switching back to agy restores it).
     fun currentProvider(context: Context): ProviderInfo {
-        if (AuthModeStore.getActiveCore(context) == CORE_MUSE) return MUSE
+        when (AuthModeStore.getActiveCore(context)) {
+            CORE_MUSE -> return MUSE
+            CORE_CODEX -> return CODEX
+        }
         return forAuthMode(AuthModeStore.getMode(context))
     }
 

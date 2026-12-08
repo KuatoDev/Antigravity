@@ -58,6 +58,10 @@ import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.ModelProbeSweepState
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.CloudCodeQuotaService
+import id.vern.antigravity.service.CodexApiService
+import id.vern.antigravity.service.CodexDriver
+import id.vern.antigravity.service.CodexModelProbeService
+import id.vern.antigravity.service.CodexTurnResult
 import id.vern.antigravity.service.ConversationTitleGenerator
 import id.vern.antigravity.service.PermissionConfigService
 import id.vern.antigravity.service.PermissionGrantsState
@@ -71,6 +75,7 @@ import id.vern.antigravity.service.TerminalLine
 import id.vern.antigravity.service.TerminalSessionManager
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.install.BootstrapInstaller
+import id.vern.antigravity.install.CodexInstaller
 import id.vern.antigravity.install.CoreUpdateManager
 import id.vern.antigravity.install.CoreUpdateInfo
 import id.vern.antigravity.oauth.AuthMode
@@ -202,6 +207,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_GEMINI_MODELS_FETCHED_AT = "gemini_api_models_fetched_at"
         const val KEY_MUSE_MODELS_JSON = "muse_api_models_json"
         const val KEY_MUSE_MODELS_FETCHED_AT = "muse_api_models_fetched_at"
+        const val KEY_CODEX_MODELS_JSON = "codex_api_models_json"
+        const val KEY_CODEX_MODELS_FETCHED_AT = "codex_api_models_fetched_at"
         const val KEY_CLI_SLASH_COMMANDS = "ag_cli_slash_commands"
         const val KEY_CLI_SLASH_VERSION = "ag_cli_slash_version"
         const val KEY_CLI_SLASH_FETCHED_AT = "ag_cli_slash_fetched_at"
@@ -227,6 +234,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_USER_PROJECTS = "ag_user_projects"
         const val KEY_CONVERSATION_HISTORY = "ag_conversation_history"
         const val KEY_CLI_SESSION_MAP = "ag_cli_session_map"
+        const val KEY_CODEX_SESSION_MAP = "ag_codex_session_map"
+        const val KEY_CODEX_SESSION_MAP_BAK = "ag_codex_session_map_bak"
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
@@ -436,9 +445,83 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    // Codex thread map: conversationId -> codex thread_id, mirroring
+    // the agy session map above. Codex keeps its own session store
+    // (rollout JSONL files under ~/.codex/sessions), so the app maps
+    // its conversation to the thread_id the exec turn reported and
+    // resumes it on the next turn. Same backup + load-failed guard
+    // shape as the agy map.
+    private val convIdToCodexThreadId = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var codexSessionMapLoadFailed = false
+
+    private fun persistCodexSessionMap(context: Context) {
+        if (codexSessionMapLoadFailed) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val json = JSONObject()
+            for ((convId, threadId) in convIdToCodexThreadId) {
+                json.put(convId, threadId)
+            }
+            val editor = prefs.edit()
+            val previous = prefs.getString(KEY_CODEX_SESSION_MAP, null)
+            if (previous != null) editor.putString(KEY_CODEX_SESSION_MAP_BAK, previous)
+            editor.putString(KEY_CODEX_SESSION_MAP, json.toString())
+            // commit(), not apply(): this map is small and written rarely,
+            // and a process death right after a thread is detected must not
+            // lose the mapping.
+            editor.commit()
+        } catch (e: Exception) {}
+    }
+
+    private fun loadPersistedCodexSessionMap(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_CODEX_SESSION_MAP, null) ?: return
+            if (parseCodexSessionMap(raw)) return
+            val backup = prefs.getString(KEY_CODEX_SESSION_MAP_BAK, null)
+            if (!backup.isNullOrBlank() && parseCodexSessionMap(backup)) {
+                addLog("Session", "Codex session map was corrupt; restored from backup")
+                return
+            }
+            codexSessionMapLoadFailed = true
+        } catch (e: Exception) {
+            codexSessionMapLoadFailed = true
+        }
+    }
+
+    private fun parseCodexSessionMap(raw: String): Boolean {
+        return try {
+            val json = JSONObject(raw)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val convId = keys.next()
+                val threadId = json.optString(convId)
+                if (threadId.isNotBlank()) {
+                    convIdToCodexThreadId[convId] = threadId
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun removePersistedCodexSessionMapping(convId: String) {
+        if (convIdToCodexThreadId.remove(convId) != null) {
+            try {
+                persistCodexSessionMap(AntigravityApp.instance)
+            } catch (e: Exception) {}
+        }
+    }
+
     init {
         try {
             loadPersistedCliSessionMap(AntigravityApp.instance)
+        } catch (e: Exception) {}
+        try {
+            loadPersistedCodexSessionMap(AntigravityApp.instance)
         } catch (e: Exception) {}
         try {
             refreshActiveGeminiKeyName(AntigravityApp.instance)
@@ -524,6 +607,13 @@ class AntigravityViewModel : ViewModel() {
         mutableActiveMuseKeyName.value = AuthModeStore.getActiveMuseKeyName(context)
     }
 
+    private val mutableActiveCodexKeyName = MutableStateFlow<String?>(null)
+    val activeCodexKeyName: StateFlow<String?> = mutableActiveCodexKeyName.asStateFlow()
+
+    fun refreshActiveCodexKeyName(context: Context) {
+        mutableActiveCodexKeyName.value = AuthModeStore.getActiveCodexKeyName(context)
+    }
+
     private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
     val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
 
@@ -555,6 +645,32 @@ class AntigravityViewModel : ViewModel() {
                     startModelProbe(context, museResult.models, force = forceProbe)
                 } else {
                     addLog("Models", "Muse API model fetch failed: ${museResult.error ?: "empty model list"}" + (museResult.detail?.let { " — $it" } ?: ""))
+                }
+                return@launch
+            }
+            if (AuthModeStore.isCodexCore(context)) {
+                val lastCodexFetch = prefs.getLong(KEY_CODEX_MODELS_FETCHED_AT, 0L)
+                if (!force && System.currentTimeMillis() - lastCodexFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
+                val codexResult = CodexApiService.fetchModels(context)
+                if (codexResult.models.isNotEmpty()) {
+                    // Codex only: attach the effort variants for these
+                    // base models, so the picker offers the reasoning
+                    // the config accepts (model_reasoning_effort) and
+                    // the send path can use the exact variant ID. The
+                    // probe keeps the base list: variant IDs are not
+                    // real model IDs on the API.
+                    val catalogWithVariants = codexResult.models +
+                        CodexApiService.deriveEffortVariants(codexResult.models)
+                    mutableCliModels.value = catalogWithVariants
+                    prefs.edit()
+                        .putString(KEY_CODEX_MODELS_JSON, AgyModelsService.encodeCliModels(catalogWithVariants))
+                        .putLong(KEY_CODEX_MODELS_FETCHED_AT, System.currentTimeMillis())
+                        .apply()
+                    reconcileSelectionWithCatalog(prefs, catalogWithVariants)
+                    mutableModelProbeEntries.value = CodexModelProbeService.getEntries(context)
+                    startModelProbe(context, codexResult.models, force = forceProbe)
+                } else {
+                    addLog("Models", "Codex API model fetch failed: ${codexResult.error ?: "empty model list"}" + (codexResult.detail?.let { " — $it" } ?: ""))
                 }
                 return@launch
             }
@@ -638,15 +754,16 @@ class AntigravityViewModel : ViewModel() {
 
     private fun startModelProbe(context: Context, models: List<CliModel>, force: Boolean = false) {
         val isMuse = AuthModeStore.isMuseCore(context)
-        if (!isMuse && !AuthModeStore.isGeminiKeyMode(context)) return
+        val isCodex = AuthModeStore.isCodexCore(context)
+        if (!isMuse && !isCodex && !AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
         // Probe entries come from the active provider's service: the
         // onVerdict handler below reads them through this lambda, so
-        // the same selection-clearing logic serves both providers.
-        val probeEntriesFor: () -> Map<String, ProbeEntry> = if (isMuse) {
-            { MuseModelProbeService.getEntries(context) }
-        } else {
-            { GeminiModelProbeService.getEntries(context) }
+        // the same selection-clearing logic serves all providers.
+        val probeEntriesFor: () -> Map<String, ProbeEntry> = when {
+            isMuse -> { MuseModelProbeService.getEntries(context) }
+            isCodex -> { CodexModelProbeService.getEntries(context) }
+            else -> { GeminiModelProbeService.getEntries(context) }
         }
         val launchedJob = viewModelScope.launch {
             mutableModelProbeSweepState.value = ModelProbeSweepState(sweeping = true)
@@ -697,6 +814,15 @@ class AntigravityViewModel : ViewModel() {
                     onProgress = onProgress,
                     onVerdict = onVerdict
                 )
+            } else if (isCodex) {
+                CodexModelProbeService.probeUncachedModels(
+                    context,
+                    models,
+                    prioritizeId = prioritizeId,
+                    forceReprobeUnknown = force,
+                    onProgress = onProgress,
+                    onVerdict = onVerdict
+                )
             } else {
                 GeminiModelProbeService.probeUncachedModels(
                     context,
@@ -730,7 +856,7 @@ class AntigravityViewModel : ViewModel() {
     // that skips failed models, so it is cancelled and restarted
     // with the forced retry.
     fun startModelProbeSweep(context: Context, force: Boolean = false) {
-        if (!AuthModeStore.isGeminiKeyMode(context) && !AuthModeStore.isMuseCore(context)) return
+        if (!AuthModeStore.isGeminiKeyMode(context) && !AuthModeStore.isMuseCore(context) && !AuthModeStore.isCodexCore(context)) return
         if (!force && modelProbeJob?.isActive == true) return
         // Probe base API IDs only: the catalog also carries the ACP
         // effort variants, and variant IDs are not valid Gemini API
@@ -783,10 +909,30 @@ class AntigravityViewModel : ViewModel() {
     // a UI caller: picking it stops the agy core service (it serves
     // no turn while Muse is active) and refreshes the Muse catalog;
     // picking agy again restores the stored agy auth mode (unchanged
-    // while Muse was active) through setAuthMode.
+    // while Muse was active) through setAuthMode. Codex follows the
+    // same shape: the agy core service stops while Codex is active,
+    // and the Codex catalog (from the OpenAI/OpenRouter API for the
+    // active Codex key) refreshes instead.
     fun setActiveProviderCore(context: Context, coreId: String) {
         if (!AuthModeStore.setActiveCore(context, coreId)) return
-        if (coreId == ProviderRegistry.CORE_MUSE) {
+        if (coreId == ProviderRegistry.CORE_CODEX) {
+            modelProbeJob?.cancel()
+            mutableModelProbeEntries.value = CodexModelProbeService.getEntries(context)
+            refreshActiveCodexKeyName(context)
+            stopCoreService(context)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cachedJson = prefs.getString(KEY_CODEX_MODELS_JSON, null)
+            val cachedModels = if (!cachedJson.isNullOrBlank()) {
+                AgyModelsService.decodeCliModels(cachedJson)
+            } else {
+                emptyList()
+            }
+            mutableCliModels.value = cachedModels
+            if (cachedModels.isNotEmpty()) {
+                reconcileSelectionWithCatalog(prefs, cachedModels)
+            }
+            refreshCliModels(context, force = true)
+        } else if (coreId == ProviderRegistry.CORE_MUSE) {
             modelProbeJob?.cancel()
             mutableModelProbeEntries.value = MuseModelProbeService.getEntries(context)
             refreshActiveMuseKeyName(context)
@@ -820,6 +966,43 @@ class AntigravityViewModel : ViewModel() {
         refreshActiveMuseKeyName(context)
         refreshCliModels(context, force = true)
     }
+
+    // A Codex key changed (added, activated, renamed, deleted): no
+    // CLI settings to rewrite and no core to restart — the driver
+    // rewrites config.toml before every turn from the active key.
+    // Verdicts are stored per key fingerprint, so switching keys must
+    // not wipe them: load the active key's own verdicts, then refresh
+    // the catalog for that key.
+    fun onCodexApiKeyChanged(context: Context) {
+        if (!AuthModeStore.isCodexCore(context)) return
+        modelProbeJob?.cancel()
+        mutableModelProbeEntries.value = CodexModelProbeService.getEntries(context)
+        refreshActiveCodexKeyName(context)
+        refreshCliModels(context, force = true)
+    }
+
+    // The Codex install state shown by the provider card (install
+    // button label and progress). Null before the first install
+    // attempt in this process.
+    private val mutableCodexInstallState = MutableStateFlow<CodexInstaller.InstallState?>(null)
+    val codexInstallState: StateFlow<CodexInstaller.InstallState?> = mutableCodexInstallState.asStateFlow()
+
+    // Downloads and installs the pinned Codex binary (see
+    // CodexInstaller). Called from the provider card's install button.
+    fun installCodexCore(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutableCodexInstallState.value = CodexInstaller.InstallState.Installing(0f)
+            val result = CodexInstaller.install(context) { progress ->
+                mutableCodexInstallState.value = CodexInstaller.InstallState.Installing(progress)
+            }
+            mutableCodexInstallState.value = result.fold(
+                onSuccess = { CodexInstaller.InstallState.Installed(it) },
+                onFailure = { CodexInstaller.InstallState.Failed(it.message ?: "install failed") }
+            )
+        }
+    }
+
+    fun isCodexInstalled(context: Context): Boolean = CodexInstaller.isInstalled(context)
 
     private fun adoptCliCatalog(context: Context, models: List<CliModel>) {
         if (models.isEmpty()) return
@@ -884,9 +1067,9 @@ class AntigravityViewModel : ViewModel() {
         // can still return a non-null summary (CLI /usage, local language
         // server), and adopting its OAuth picker models would contaminate
         // the key-mode catalog. Skip the whole refresh in key mode. The
-        // Muse provider has no OAuth quota either: its availability is
-        // probe-based, so the same skip applies.
-        if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)) return
+        // Muse and Codex providers have no OAuth quota either: their
+        // availability is probe-based, so the same skip applies.
+        if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context)) return
         viewModelScope.launch {
             mutableIsQuotaLoading.value = true
             mutableQuotaErrorMessage.value = null
@@ -961,6 +1144,14 @@ class AntigravityViewModel : ViewModel() {
                 val museJson = prefs.getString(KEY_MUSE_MODELS_JSON, null)
                 mutableCliModels.value = if (!museJson.isNullOrBlank()) {
                     AgyModelsService.decodeCliModels(museJson)
+                } else {
+                    emptyList()
+                }
+            } else if (AuthModeStore.isCodexCore(context)) {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val codexJson = prefs.getString(KEY_CODEX_MODELS_JSON, null)
+                mutableCliModels.value = if (!codexJson.isNullOrBlank()) {
+                    AgyModelsService.decodeCliModels(codexJson)
                 } else {
                     emptyList()
                 }
@@ -1324,6 +1515,7 @@ class AntigravityViewModel : ViewModel() {
     fun deleteConversation(id: String) {
         cancelConversationExecution(id)
         removePersistedCliSessionMapping(id)
+        removePersistedCodexSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = null,
             id = id,
@@ -1338,6 +1530,7 @@ class AntigravityViewModel : ViewModel() {
     fun deleteConversation(context: Context, id: String) {
         cancelConversationExecution(id)
         removePersistedCliSessionMapping(id)
+        removePersistedCodexSessionMapping(id)
         conversationManagerDelegate.deleteConversation(
             context = context,
             id = id,
@@ -1353,6 +1546,7 @@ class AntigravityViewModel : ViewModel() {
         activeConversationId.value?.let {
             cancelConversationExecution(it)
             removePersistedCliSessionMapping(it)
+            removePersistedCodexSessionMapping(it)
         }
         conversationManagerDelegate.deleteCurrentConversation(
             context = context,
@@ -2076,6 +2270,7 @@ class AntigravityViewModel : ViewModel() {
                 // old CLI session keeps feeding them back as context.
                 cancelConversationExecution(convId)
                 removePersistedCliSessionMapping(convId)
+                removePersistedCodexSessionMapping(convId)
                 dropQueuedMessagesForConversation(convId)
                 saveMessagesForConversation(context, convId, emptyList())
                 conversationManagerDelegate.updateConversationHistoryDirect { list ->
@@ -2161,7 +2356,16 @@ class AntigravityViewModel : ViewModel() {
             appendAssistantError(context, convId, context.getString(R.string.muse_api_key_required_error))
             return
         }
-        if (!isShellCommand && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
+        // Codex only: the readiness check is the Codex key, not the
+        // Google token or the Gemini key. Without a Codex key the
+        // turn cannot start; the account page is opened so the user
+        // can add one.
+        if (!isShellCommand && AuthModeStore.isCodexCore(context) && !AuthModeStore.hasCodexApiKey(context)) {
+            requestOpenApiKeySettings()
+            appendAssistantError(context, convId, context.getString(R.string.codex_api_key_required_error))
+            return
+        }
+        if (!isShellCommand && !AuthModeStore.isCodexCore(context) && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
             val keyMode = AuthModeStore.isGeminiKeyMode(context)
             if (keyMode) {
                 requestOpenApiKeySettings()
@@ -2255,6 +2459,43 @@ class AntigravityViewModel : ViewModel() {
                     val turnConvId = convId
                     viewModelScope.launch {
                         val freshEntry = MuseModelProbeService.probeModel(context, selectedId)
+                        if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
+                            blockSendForUnusableModel(context, turnConvId)
+                        } else if (freshEntry.httpCode == 429) {
+                            blockSendForQuotaLimit(context, turnConvId, selectedId, freshEntry)
+                        } else if (mutableIsExecuting.value) {
+                            queueMessage(content, currentAttachments)
+                        } else {
+                            executeAiTurn(context, effectiveContent, turnConvId, currentAttachments, autoTitleSeed)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
+        // Codex only: the catalog carries the exact model IDs the
+        // exec path accepts (OpenAI base IDs or OpenRouter slugs), so
+        // the probe lookup uses the selection as-is — no base-ID
+        // mapping. An OpenRouter key's modelOverride only changes
+        // the config.toml default; it never rewrites the selection.
+        if (!isShellCommand && AuthModeStore.isCodexCore(context)) {
+            val selectedId = selectedModelCliId.value
+            if (selectedId != null) {
+                val cachedEntry = CodexModelProbeService.getEntry(context, selectedId)
+                if (cachedEntry?.verdict == ModelChatVerdict.NOT_CHAT) {
+                    blockSendForUnusableModel(context, convId)
+                    return
+                }
+                val retryDue = cachedEntry != null && cachedEntry.isRetryDue(System.currentTimeMillis())
+                if (cachedEntry?.httpCode == 429 && !retryDue) {
+                    blockSendForQuotaLimit(context, convId, selectedId, cachedEntry)
+                    return
+                }
+                if (cachedEntry == null || cachedEntry.verdict == ModelChatVerdict.UNKNOWN || retryDue) {
+                    val turnConvId = convId
+                    viewModelScope.launch {
+                        val freshEntry = CodexModelProbeService.probeModel(context, selectedId)
                         if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
                             blockSendForUnusableModel(context, turnConvId)
                         } else if (freshEntry.httpCode == 429) {
@@ -2446,6 +2687,7 @@ class AntigravityViewModel : ViewModel() {
         activeExecutionJobs.remove(convId)?.cancel()
         executingConversations.remove(convId)
         MuseApiService.cancelStream(convId)
+        CodexDriver.cancelExecTurn(convId)
         EngineExecutor.stopAgyProcess(convId)
         if (activeConversationId.value == convId) {
             mutableIsExecuting.value = false
@@ -2477,6 +2719,7 @@ class AntigravityViewModel : ViewModel() {
             activeExecutionJobs.remove(targetConvId)?.cancel()
             executingConversations.remove(targetConvId)
             MuseApiService.cancelStream(targetConvId)
+            CodexDriver.cancelExecTurn(targetConvId)
             EngineExecutor.stopAgyProcess(targetConvId)
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
@@ -2492,6 +2735,7 @@ class AntigravityViewModel : ViewModel() {
         } else {
             activeExecutionJobs.keys.toList().forEach { nextTurnGeneration(it) }
             activeExecutionJobs.keys.toList().forEach { MuseApiService.cancelStream(it) }
+            activeExecutionJobs.keys.toList().forEach { CodexDriver.cancelExecTurn(it) }
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
@@ -2634,7 +2878,11 @@ class AntigravityViewModel : ViewModel() {
                     val idleMs = System.currentTimeMillis() - turnOutputClock.get()
                     if (idleMs > STALL_WATCHDOG_TIMEOUT_MS && !turnFinished.get() && executingConversations[convId] == true) {
                         addLog("Agent", "Turn stalled: no engine output for ${idleMs / 1000}s; cancelling turn")
-                        if (AuthModeStore.isMuseCore(context)) MuseApiService.cancelStream(convId) else EngineExecutor.stopAgyProcess(convId)
+                        when {
+                            AuthModeStore.isMuseCore(context) -> MuseApiService.cancelStream(convId)
+                            AuthModeStore.isCodexCore(context) -> CodexDriver.cancelExecTurn(convId)
+                            else -> EngineExecutor.stopAgyProcess(convId)
+                        }
                         updateConvMessages(convId) { list ->
                             list.map { msg ->
                                 if (msg.id == assistantMsgId) {
@@ -2709,6 +2957,13 @@ class AntigravityViewModel : ViewModel() {
                     // Muse model — the seed title (prompt excerpt)
                     // stands for Muse turns.
                     runMuseTurn(context, prompt, convId, assistantMsgId, turnStartTime, turnOutputClock, turnFinished)
+                } else if (AuthModeStore.isCodexCore(context)) {
+                    // Codex only: an exec turn, not ACP/print. The
+                    // auto-title seed is not passed: the title
+                    // generator runs the CLI print path, which has no
+                    // Codex model — the seed title (prompt excerpt)
+                    // stands for Codex turns.
+                    runCodexTurn(context, prompt, convId, assistantMsgId, turnStartTime, turnOutputClock, turnFinished, validWsDir)
                 } else {
 
                     val stagedAttachments = mutableListOf<Triple<String, String, String>>()
@@ -3824,6 +4079,179 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
             addLog("Muse", "Turn failed: ${e.message}", isError = true)
+        }
+    }
+
+    // A Codex exec turn. Unlike the ACP path there is no agent loop
+    // over stdio JSON-RPC: one `codex exec --json` process runs the
+    // turn and streams JSON Lines, which the driver maps to text
+    // deltas and execution steps. The outer executeAiTurn job owns
+    // the wake lock, the watchdog, the executing flags, and the
+    // finally cleanup; this function only runs the exec turn and
+    // finalizes the placeholder message. Cancellation (user stop,
+    // stall watchdog) destroys the exec process in CodexDriver and
+    // surfaces as a CancellationException, which the outer catch
+    // handles exactly like an ACP turn stop — so this function
+    // rethrows it instead of turning it into an error message.
+    private suspend fun runCodexTurn(
+        context: Context,
+        prompt: String,
+        convId: String,
+        assistantMsgId: String,
+        turnStartTime: Long,
+        turnOutputClock: AtomicLong,
+        turnFinished: AtomicBoolean,
+        workingDir: File?
+    ) {
+        val rawCliId = selectedModelCliId.value?.trim().orEmpty()
+        val cliId = AgyModelsService.cleanModelId(rawCliId)
+            .takeIf { it.isBlank() || AgyModelsService.isUsableStoredModelId(it) }.orEmpty()
+        // The exec path accepts the catalog ID as-is: OpenAI base IDs
+        // and OpenRouter slugs both work as -m values, and the effort
+        // rides in config.toml (model_reasoning_effort), not in the ID.
+        val effort = AgyModelsService.normalizeEffort(thinkingBudget.value)
+        addLog("Agent", "Codex turn started: prompt='${prompt.take(120)}', model='${cliId.ifEmpty { "default" }}', effort='${effort ?: "default"}'")
+        val textSb = StringBuilder()
+        val steps = mutableListOf<AgentExecutionStep>()
+        try {
+            val result = CodexDriver.executeExecTurn(
+                context = context,
+                prompt = prompt,
+                modelId = cliId.ifBlank { null },
+                effort = effort,
+                threadToResume = convIdToCodexThreadId[convId],
+                workingDir = workingDir,
+                conversationId = convId,
+                onTextDelta = { delta ->
+                    turnOutputClock.set(System.currentTimeMillis())
+                    textSb.append(delta)
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(content = textSb.toString()) else msg
+                        }
+                    }
+                },
+                onStep = { step ->
+                    turnOutputClock.set(System.currentTimeMillis())
+                    steps.add(step)
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(steps = steps.toList()) else msg
+                        }
+                    }
+                },
+                onThreadId = { threadId ->
+                    convIdToCodexThreadId[convId] = threadId
+                    persistCodexSessionMap(context)
+                }
+            )
+            turnFinished.set(true)
+            val finalContent = textSb.toString().trim()
+            val elapsedSec = (System.currentTimeMillis() - turnStartTime) / 1000
+            val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
+            val finalSteps = steps.toList()
+            when (result) {
+                is CodexTurnResult.NotInstalled -> {
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = context.getString(R.string.codex_core_not_installed_error), thinking = null, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Codex", "Turn failed: Codex core not installed ($durText)", isError = true)
+                }
+                is CodexTurnResult.Success -> {
+                    if (finalContent.isBlank()) {
+                        updateConvMessages(convId) { list ->
+                            list.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(status = MessageStatus.ERROR, content = context.getString(R.string.chat_execution_error, "empty response"), thinking = null, steps = finalSteps, durationText = durText)
+                                } else msg
+                            }
+                        }
+                        addLog("Codex", "Turn finished with empty response ($durText)", isError = true)
+                        return
+                    }
+                    val summaryParts = mutableListOf<String>()
+                    if (finalSteps.any { it.kind == AgentStepKind.ANALYZED }) summaryParts.add(context.getString(R.string.chat_action_explored_file))
+                    if (finalSteps.any { it.kind == AgentStepKind.COMMAND }) summaryParts.add(context.getString(R.string.chat_action_ran_commands))
+                    if (finalSteps.any { it.kind == AgentStepKind.EDITED }) summaryParts.add(context.getString(R.string.chat_action_edited_file))
+                    val actSummary = if (summaryParts.isNotEmpty()) summaryParts.joinToString(", ") else null
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.SENT, content = finalContent, thinking = null, durationText = durText, actionSummary = actSummary, steps = finalSteps)
+                            } else msg
+                        }
+                    }
+                    val tokenText = if (result.inputTokens != null || result.outputTokens != null) {
+                        " Tokens: in=${result.inputTokens ?: "?"} out=${result.outputTokens ?: "?"}."
+                    } else ""
+                    addLog("Agent", "Codex turn completed ($durText).$tokenText Output: ${finalContent.take(150)}")
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = finalContent,
+                            durationText = durText,
+                            isError = false
+                        )
+                    }
+                }
+                is CodexTurnResult.Failed -> {
+                    val errorText = when (result.httpCode) {
+                        429 -> if (cliId.isNotBlank()) {
+                            val entry = CodexModelProbeService.recordLiveRateLimit(context, cliId, null, result.message)
+                            buildQuotaBlockedMessage(context, cliId, entry)
+                        } else {
+                            context.getString(R.string.chat_execution_error, result.message)
+                        }
+                        503 -> if (cliId.isNotBlank()) {
+                            CodexModelProbeService.recordLiveUnavailable(context, cliId, result.message)
+                            context.getString(R.string.chat_model_unavailable_error, selectedModel.value.ifBlank { cliId })
+                        } else {
+                            context.getString(R.string.chat_execution_error, result.message)
+                        }
+                        401, 403 -> context.getString(R.string.codex_api_key_invalid_error)
+                        else -> context.getString(R.string.chat_execution_error, result.message)
+                    }
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, steps = finalSteps, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Codex", "Turn failed: ${result.message} ($durText)", isError = true)
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = errorText,
+                            durationText = durText,
+                            isError = true
+                        )
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            turnFinished.set(true)
+            val errorText = context.getString(R.string.chat_execution_error, e.message ?: "")
+            updateConvMessages(convId) { list ->
+                list.map { msg ->
+                    if (msg.id == assistantMsgId) {
+                        msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, steps = steps.toList())
+                    } else msg
+                }
+            }
+            addLog("Codex", "Turn failed: ${e.message}", isError = true)
         }
     }
 
