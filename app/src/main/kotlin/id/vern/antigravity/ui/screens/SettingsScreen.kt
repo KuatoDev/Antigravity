@@ -68,8 +68,10 @@ import id.vern.antigravity.oauth.ApiKeyEntry
 import id.vern.antigravity.oauth.KeyKind
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.oauth.ProviderRegistry
+import id.vern.antigravity.install.ClaudeInstaller
 import id.vern.antigravity.install.CodexInstaller
 import id.vern.antigravity.service.AgyModelsService
+import id.vern.antigravity.service.ClaudeModelProbeService
 import id.vern.antigravity.service.CodexModelProbeService
 import id.vern.antigravity.service.GeminiModelProbeService
 import id.vern.antigravity.service.MuseModelProbeService
@@ -409,6 +411,7 @@ fun MainSettingsPage(
     val activeGeminiKeyName by viewModel.activeGeminiKeyName.collectAsStateWithLifecycle()
     val activeMuseKeyName by viewModel.activeMuseKeyName.collectAsStateWithLifecycle()
     val activeCodexKeyName by viewModel.activeCodexKeyName.collectAsStateWithLifecycle()
+    val activeClaudeKeyName by viewModel.activeClaudeKeyName.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     LaunchedEffect(Unit) {
@@ -468,14 +471,17 @@ fun MainSettingsPage(
         val isKeyMode = AuthModeStore.isGeminiKeyMode(context)
         val isMuseMode = AuthModeStore.isMuseCore(context)
         val isCodexMode = AuthModeStore.isCodexCore(context)
+        val isClaudeMode = AuthModeStore.isClaudeCore(context)
         val keyName = activeGeminiKeyName
         val museKeyName = activeMuseKeyName
         val codexKeyName = activeCodexKeyName
-        val hasKeyProfile = (isKeyMode && keyName != null) || (isMuseMode && museKeyName != null) || (isCodexMode && codexKeyName != null)
+        val claudeKeyName = activeClaudeKeyName
+        val hasKeyProfile = (isKeyMode && keyName != null) || (isMuseMode && museKeyName != null) || (isCodexMode && codexKeyName != null) || (isClaudeMode && claudeKeyName != null)
         val profileTitle = when {
             userEmail != null -> userName.ifBlank { stringResource(R.string.account_google_user_fallback) }
             isMuseMode && museKeyName != null -> museKeyName
             isCodexMode && codexKeyName != null -> codexKeyName
+            isClaudeMode && claudeKeyName != null -> claudeKeyName
             isKeyMode && keyName != null -> keyName
             else -> stringResource(R.string.account_sign_in_title)
         }
@@ -483,6 +489,7 @@ fun MainSettingsPage(
             userEmail != null -> stringResource(R.string.status_authenticated)
             isMuseMode && museKeyName != null -> stringResource(R.string.auth_mode_muse)
             isCodexMode && codexKeyName != null -> stringResource(R.string.auth_mode_codex)
+            isClaudeMode && claudeKeyName != null -> stringResource(R.string.auth_mode_claude)
             hasKeyProfile -> stringResource(R.string.auth_mode_gemini_key)
             else -> stringResource(R.string.account_tap_to_sign_in)
         }
@@ -1763,9 +1770,9 @@ fun ModelsAndUsageSettingsPage(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     // Probe-gated display covers all key providers: Gemini key
-    // mode and the Muse and Codex direct-API/CLI providers. OAuth
-    // keeps the quota display.
-    val isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context)
+    // mode and the Muse, Codex, and Claude direct-API/CLI
+    // providers. OAuth keeps the quota display.
+    val isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context) || AuthModeStore.isClaudeCore(context)
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val enableCreditOverages by viewModel.enableCreditOverages.collectAsStateWithLifecycle()
     val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
@@ -3819,6 +3826,16 @@ fun AccountSettingsPage(
         activeCodexKeyId = AuthModeStore.getActiveCodexKeyEntry(context)?.id
     }
     val codexInstallState by viewModel.codexInstallState.collectAsStateWithLifecycle()
+    var claudeKeys by remember { mutableStateOf(AuthModeStore.getClaudeKeys(context)) }
+    var activeClaudeKeyId by remember { mutableStateOf(AuthModeStore.getActiveClaudeKeyEntry(context)?.id) }
+    var claudeKeyNameInput by remember { mutableStateOf("") }
+    var claudeKeyInput by remember { mutableStateOf("") }
+    var claudeKeyKind by remember { mutableStateOf(KeyKind.ANTHROPIC_API_KEY) }
+    val refreshClaudeKeys = {
+        claudeKeys = AuthModeStore.getClaudeKeys(context)
+        activeClaudeKeyId = AuthModeStore.getActiveClaudeKeyEntry(context)?.id
+    }
+    val claudeInstallState by viewModel.claudeInstallState.collectAsStateWithLifecycle()
     var renameTarget by remember { mutableStateOf<ApiKeyEntry?>(null) }
     var renameInput by remember { mutableStateOf("") }
     val refreshGeminiKeys = {
@@ -4222,6 +4239,40 @@ fun AccountSettingsPage(
                             )
                             Text(
                                 text = stringResource(R.string.auth_mode_codex_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.setActiveProviderCore(context, ProviderRegistry.CORE_CLAUDE)
+                                activeCore = ProviderRegistry.CORE_CLAUDE
+                                renameTarget = null
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        RadioButton(
+                            selected = activeCore == ProviderRegistry.CORE_CLAUDE,
+                            onClick = {
+                                viewModel.setActiveProviderCore(context, ProviderRegistry.CORE_CLAUDE)
+                                activeCore = ProviderRegistry.CORE_CLAUDE
+                                renameTarget = null
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.auth_mode_claude),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.auth_mode_claude_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -4894,6 +4945,240 @@ fun AccountSettingsPage(
                                                 refreshCodexKeys()
                                                 viewModel.refreshActiveCodexKeyName(context)
                                                 Toast.makeText(context, context.getString(R.string.codex_key_renamed_toast), Toast.LENGTH_SHORT).show()
+                                            }
+                                            renameTarget = null
+                                        },
+                                        enabled = renameInput.isNotBlank()
+                                    ) {
+                                        Text(stringResource(R.string.auth_mode_key_save))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { renameTarget = null }) {
+                                        Text(stringResource(R.string.btn_cancel))
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (activeCore == ProviderRegistry.CORE_CLAUDE) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = stringResource(R.string.claude_keys_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (claudeKeys.isEmpty()) {
+                                stringResource(R.string.claude_key_empty)
+                            } else {
+                                stringResource(R.string.claude_keys_hint)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // The Claude core: the stock binary and the
+                        // ACP adapter download at first run from
+                        // their official releases (see
+                        // ClaudeInstaller) and are verified before
+                        // install. Without them a Claude turn
+                        // cannot start.
+                        val claudeInstalledNow = viewModel.isClaudeInstalled(context)
+                        val claudeInstalling = claudeInstallState is ClaudeInstaller.InstallState.Installing
+                        val claudeInstallProgress = (claudeInstallState as? ClaudeInstaller.InstallState.Installing)?.progress ?: 0f
+                        if (claudeInstalledNow) {
+                            Text(
+                                text = stringResource(R.string.claude_installed_version, ClaudeInstaller.getInstalledVersion(context).ifBlank { ClaudeInstaller.PINNED_VERSION }),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Button(
+                                onClick = { viewModel.installClaudeCore(context) },
+                                enabled = !claudeInstalling,
+                                colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (claudeInstalling) {
+                                        stringResource(R.string.claude_install_progress, (claudeInstallProgress * 100).toInt())
+                                    } else {
+                                        stringResource(R.string.claude_install)
+                                    }
+                                )
+                            }
+                            if (claudeInstallState is ClaudeInstaller.InstallState.Failed) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.claude_install_failed),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Column(modifier = Modifier.animateContentSize()) {
+                            claudeKeys.forEach { entry ->
+                                val isActive = entry.id == activeClaudeKeyId
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isActive) {
+                                            if (AuthModeStore.setActiveClaudeApiKey(context, entry.id)) {
+                                                refreshClaudeKeys()
+                                                viewModel.onClaudeApiKeyChanged(context)
+                                                Toast.makeText(context, context.getString(R.string.claude_key_activated_toast, entry.name), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.auth_mode_key_masked, entry.key.takeLast(4)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            text = stringResource(R.string.claude_key_active),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AntigravityGreen
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        renameTarget = entry
+                                        renameInput = entry.name
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = stringResource(R.string.claude_key_rename),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        val deleted = AuthModeStore.deleteClaudeApiKey(context, entry.id)
+                                        if (deleted != null) {
+                                            ClaudeModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                        }
+                                        refreshClaudeKeys()
+                                        viewModel.onClaudeApiKeyChanged(context)
+                                        Toast.makeText(context, context.getString(R.string.claude_key_deleted_toast), Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.auth_mode_key_delete),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        // Kind selector: an Anthropic key, or an
+                        // OpenRouter key (base-URL + model
+                        // overrides at spawn). Only these two kinds
+                        // plug into Claude — a raw Gemini key never
+                        // does; Gemini models go through OpenRouter.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = claudeKeyKind == KeyKind.ANTHROPIC_API_KEY,
+                                onClick = { claudeKeyKind = KeyKind.ANTHROPIC_API_KEY }
+                            )
+                            Text(
+                                text = stringResource(R.string.claude_key_kind_anthropic),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(modifier = Modifier.width(16.dp))
+                            RadioButton(
+                                selected = claudeKeyKind == KeyKind.OPENROUTER_API_KEY,
+                                onClick = { claudeKeyKind = KeyKind.OPENROUTER_API_KEY }
+                            )
+                            Text(
+                                text = stringResource(R.string.claude_key_kind_openrouter),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = claudeKeyNameInput,
+                            onValueChange = { claudeKeyNameInput = it },
+                            label = { Text(stringResource(R.string.claude_key_name_label)) },
+                            placeholder = { Text(stringResource(R.string.claude_key_name_hint)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = claudeKeyInput,
+                            onValueChange = { claudeKeyInput = it },
+                            label = { Text(stringResource(R.string.claude_key_label)) },
+                            placeholder = { Text(stringResource(R.string.claude_key_hint)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                AuthModeStore.addClaudeApiKey(context, claudeKeyKind, claudeKeyNameInput.trim(), claudeKeyInput.trim())
+                                claudeKeyNameInput = ""
+                                claudeKeyInput = ""
+                                refreshClaudeKeys()
+                                viewModel.onClaudeApiKeyChanged(context)
+                                Toast.makeText(context, context.getString(R.string.claude_key_saved_toast), Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = claudeKeyNameInput.isNotBlank() && claudeKeyInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.claude_key_add))
+                        }
+
+                        val renameEntry = renameTarget
+                        if (renameEntry != null) {
+                            AlertDialog(
+                                onDismissRequest = { renameTarget = null },
+                                title = { Text(stringResource(R.string.claude_key_rename_title)) },
+                                text = {
+                                    OutlinedTextField(
+                                        value = renameInput,
+                                        onValueChange = { renameInput = it },
+                                        label = { Text(stringResource(R.string.claude_key_name_label)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            if (AuthModeStore.renameClaudeApiKey(context, renameEntry.id, renameInput.trim())) {
+                                                refreshClaudeKeys()
+                                                viewModel.refreshActiveClaudeKeyName(context)
+                                                Toast.makeText(context, context.getString(R.string.claude_key_renamed_toast), Toast.LENGTH_SHORT).show()
                                             }
                                             renameTarget = null
                                         },

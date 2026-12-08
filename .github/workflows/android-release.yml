@@ -31,6 +31,15 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      # The Claude core's native launcher + shims build with the
+      # NDK pinned in app/build.gradle.kts (ndkVersion). Install
+      # exactly that version plus the CMake AGP resolves by
+      # default, so the native build is deterministic.
+      - name: Install Android NDK and CMake
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1"
+
       - name: Setup Signing Keystore
         if: ${{ env.KEYSTORE_BASE64 != '' }}
         env:

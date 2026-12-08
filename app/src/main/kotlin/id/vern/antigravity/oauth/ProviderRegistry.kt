@@ -4,19 +4,22 @@ import android.content.Context
 
 // One provider an account or key can belong to. Phase 1 registers
 // the two agy-backed providers; Phase 2 added the Muse direct-API
-// provider and Phase 3 the Codex CLI core. Later phases add entries
-// (and cores) here without touching callers that only need a
-// provider id.
+// provider, Phase 3 the Codex CLI core, and Phase 4 the Claude
+// Code core. Later phases add entries (and cores) here without
+// touching callers that only need a provider id.
 //
 // Per-provider launch fields exist so later cores do not have to fit
 // the agy spawn shape. The Claude core (decision 8 Dec 2026) runs the
 // stock Anthropic linux-arm64 glibc binary through the app's own glibc
 // loader (gtbuchanan/claude-code-termux mechanism: no patchelf, NDK
-// launcher + LD_PRELOAD shims, Go claudeacp adapter), so it needs its
+// launcher + LD_PRELOAD shims, official claude-agent-acp adapter —
+// the Go adapter publishes no release binaries), so it needs its
 // own binary path, loader args, and env overrides. In particular,
 // LD_PRELOAD must be SET on the Claude path only: EngineExecutor
 // removes it at every agy spawn site, and that removal stays the
-// default for providers whose envOverrides do not set it.
+// default for providers whose envOverrides do not set it. The
+// Claude driver sets it per spawn (shim paths are runtime filesDir
+// paths, not constants), so envOverrides stays empty here.
 //
 // A provider is not just a key value. Claude can also run against
 // OpenRouter instead of Anthropic directly (OpenRouter Claude Code
@@ -76,8 +79,21 @@ object ProviderRegistry {
     // provider via config.toml). keyEnvVar therefore stays null
     // here — CodexApiService.resolveEndpoint picks it per key.
     val CODEX = ProviderInfo(id = "codex", core = CORE_CODEX, authMode = AuthMode.CODEX, baseUrl = "https://api.openai.com/v1")
+    // Claude is a CLI core like agy: the stock Anthropic glibc
+    // binary runs through the app's own glibc loader, started by
+    // the app launcher with the LD_PRELOAD shims armed (see
+    // ClaudeInstaller / ClaudeDriver). binaryPath and loaderArgs
+    // stay unset here — both are runtime filesDir paths the
+    // installer resolves. The auth key env var depends on the
+    // active key kind: ANTHROPIC_API_KEY for an Anthropic key,
+    // ANTHROPIC_AUTH_TOKEN (plus ANTHROPIC_API_KEY explicitly
+    // empty) for an OpenRouter key. keyEnvVar therefore stays
+    // null here — ClaudeApiService.resolveEndpoint picks it per
+    // key, and baseUrl is the Anthropic default an OpenRouter
+    // key overrides per entry.
+    val CLAUDE = ProviderInfo(id = "claude", core = CORE_CLAUDE, authMode = AuthMode.CLAUDE, baseUrl = "https://api.anthropic.com")
 
-    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE, CODEX)
+    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE, CODEX, CLAUDE)
 
     const val CORE_AGY = "agy"
     const val CORE_CLAUDE = "claude"
@@ -106,14 +122,15 @@ object ProviderRegistry {
     fun forAuthMode(mode: AuthMode): ProviderInfo =
         providers.firstOrNull { it.authMode == mode } ?: GEMINI
 
-    // The active core decides the provider: when Muse or Codex is
-    // active the provider is that core regardless of the stored agy
-    // auth mode (the mode is preserved while another core is active,
-    // so switching back to agy restores it).
+    // The active core decides the provider: when Muse, Codex, or
+    // Claude is active the provider is that core regardless of the
+    // stored agy auth mode (the mode is preserved while another
+    // core is active, so switching back to agy restores it).
     fun currentProvider(context: Context): ProviderInfo {
         when (AuthModeStore.getActiveCore(context)) {
             CORE_MUSE -> return MUSE
             CORE_CODEX -> return CODEX
+            CORE_CLAUDE -> return CLAUDE
         }
         return forAuthMode(AuthModeStore.getMode(context))
     }

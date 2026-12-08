@@ -58,6 +58,10 @@ import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.ModelProbeSweepState
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.CloudCodeQuotaService
+import id.vern.antigravity.service.ClaudeApiService
+import id.vern.antigravity.service.ClaudeDriver
+import id.vern.antigravity.service.ClaudeModelProbeService
+import id.vern.antigravity.service.ClaudeTurnResult
 import id.vern.antigravity.service.CodexApiService
 import id.vern.antigravity.service.CodexDriver
 import id.vern.antigravity.service.CodexModelProbeService
@@ -75,6 +79,7 @@ import id.vern.antigravity.service.TerminalLine
 import id.vern.antigravity.service.TerminalSessionManager
 import id.vern.antigravity.executor.EngineExecutor
 import id.vern.antigravity.install.BootstrapInstaller
+import id.vern.antigravity.install.ClaudeInstaller
 import id.vern.antigravity.install.CodexInstaller
 import id.vern.antigravity.install.CoreUpdateManager
 import id.vern.antigravity.install.CoreUpdateInfo
@@ -209,6 +214,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_MUSE_MODELS_FETCHED_AT = "muse_api_models_fetched_at"
         const val KEY_CODEX_MODELS_JSON = "codex_api_models_json"
         const val KEY_CODEX_MODELS_FETCHED_AT = "codex_api_models_fetched_at"
+        const val KEY_CLAUDE_MODELS_JSON = "claude_api_models_json"
+        const val KEY_CLAUDE_MODELS_FETCHED_AT = "claude_api_models_fetched_at"
         const val KEY_CLI_SLASH_COMMANDS = "ag_cli_slash_commands"
         const val KEY_CLI_SLASH_VERSION = "ag_cli_slash_version"
         const val KEY_CLI_SLASH_FETCHED_AT = "ag_cli_slash_fetched_at"
@@ -236,6 +243,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_CLI_SESSION_MAP = "ag_cli_session_map"
         const val KEY_CODEX_SESSION_MAP = "ag_codex_session_map"
         const val KEY_CODEX_SESSION_MAP_BAK = "ag_codex_session_map_bak"
+        const val KEY_CLAUDE_SESSION_MAP = "ag_claude_session_map"
+        const val KEY_CLAUDE_SESSION_MAP_BAK = "ag_claude_session_map_bak"
         const val KEY_LAST_ACTIVE_CONV_ID = "ag_last_active_conv_id"
         const val KEY_CUSTOMIZATION_TRACKING = "ag_customization_tracking"
         const val KEY_CUSTOMIZATION_LAST_CHECK = "ag_customization_last_check"
@@ -516,12 +525,88 @@ class AntigravityViewModel : ViewModel() {
         }
     }
 
+    // Claude session map: conversationId -> claude session id,
+    // mirroring the Codex thread map above. Claude keeps its own
+    // session store (~/.claude/projects/<project>/<session-id>
+    // .jsonl, where <project> is the cwd with non-alphanumerics
+    // replaced by -), so the app maps its conversation to the
+    // session id the turn reported and resumes it on the next
+    // turn (ACP session/load, or --resume on the -p path). Same
+    // backup + load-failed guard shape as the other maps.
+    private val convIdToClaudeSessionId = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var claudeSessionMapLoadFailed = false
+
+    private fun persistClaudeSessionMap(context: Context) {
+        if (claudeSessionMapLoadFailed) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val json = JSONObject()
+            for ((convId, sessionId) in convIdToClaudeSessionId) {
+                json.put(convId, sessionId)
+            }
+            val editor = prefs.edit()
+            val previous = prefs.getString(KEY_CLAUDE_SESSION_MAP, null)
+            if (previous != null) editor.putString(KEY_CLAUDE_SESSION_MAP_BAK, previous)
+            editor.putString(KEY_CLAUDE_SESSION_MAP, json.toString())
+            // commit(), not apply(): this map is small and written
+            // rarely, and a process death right after a session is
+            // detected must not lose the mapping.
+            editor.commit()
+        } catch (e: Exception) {}
+    }
+
+    private fun loadPersistedClaudeSessionMap(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_CLAUDE_SESSION_MAP, null) ?: return
+            if (parseClaudeSessionMap(raw)) return
+            val backup = prefs.getString(KEY_CLAUDE_SESSION_MAP_BAK, null)
+            if (!backup.isNullOrBlank() && parseClaudeSessionMap(backup)) {
+                addLog("Session", "Claude session map was corrupt; restored from backup")
+                return
+            }
+            claudeSessionMapLoadFailed = true
+        } catch (e: Exception) {
+            claudeSessionMapLoadFailed = true
+        }
+    }
+
+    private fun parseClaudeSessionMap(raw: String): Boolean {
+        return try {
+            val json = JSONObject(raw)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val convId = keys.next()
+                val sessionId = json.optString(convId)
+                if (sessionId.isNotBlank()) {
+                    convIdToClaudeSessionId[convId] = sessionId
+                }
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun removePersistedClaudeSessionMapping(convId: String) {
+        if (convIdToClaudeSessionId.remove(convId) != null) {
+            try {
+                persistClaudeSessionMap(AntigravityApp.instance)
+            } catch (e: Exception) {}
+        }
+    }
+
     init {
         try {
             loadPersistedCliSessionMap(AntigravityApp.instance)
         } catch (e: Exception) {}
         try {
             loadPersistedCodexSessionMap(AntigravityApp.instance)
+        } catch (e: Exception) {}
+        try {
+            loadPersistedClaudeSessionMap(AntigravityApp.instance)
         } catch (e: Exception) {}
         try {
             refreshActiveGeminiKeyName(AntigravityApp.instance)
@@ -614,6 +699,13 @@ class AntigravityViewModel : ViewModel() {
         mutableActiveCodexKeyName.value = AuthModeStore.getActiveCodexKeyName(context)
     }
 
+    private val mutableActiveClaudeKeyName = MutableStateFlow<String?>(null)
+    val activeClaudeKeyName: StateFlow<String?> = mutableActiveClaudeKeyName.asStateFlow()
+
+    fun refreshActiveClaudeKeyName(context: Context) {
+        mutableActiveClaudeKeyName.value = AuthModeStore.getActiveClaudeKeyName(context)
+    }
+
     private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
     val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
 
@@ -671,6 +763,28 @@ class AntigravityViewModel : ViewModel() {
                     startModelProbe(context, codexResult.models, force = forceProbe)
                 } else {
                     addLog("Models", "Codex API model fetch failed: ${codexResult.error ?: "empty model list"}" + (codexResult.detail?.let { " — $it" } ?: ""))
+                }
+                return@launch
+            }
+            if (AuthModeStore.isClaudeCore(context)) {
+                val lastClaudeFetch = prefs.getLong(KEY_CLAUDE_MODELS_FETCHED_AT, 0L)
+                if (!force && System.currentTimeMillis() - lastClaudeFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
+                val claudeResult = ClaudeApiService.fetchModels(context)
+                if (claudeResult.models.isNotEmpty()) {
+                    // Claude only: no effort variants — Claude Code
+                    // has no effort knob, so the catalog is the
+                    // live base IDs as-is (Anthropic IDs or
+                    // OpenRouter slugs, per the active key).
+                    mutableCliModels.value = claudeResult.models
+                    prefs.edit()
+                        .putString(KEY_CLAUDE_MODELS_JSON, AgyModelsService.encodeCliModels(claudeResult.models))
+                        .putLong(KEY_CLAUDE_MODELS_FETCHED_AT, System.currentTimeMillis())
+                        .apply()
+                    reconcileSelectionWithCatalog(prefs, claudeResult.models)
+                    mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
+                    startModelProbe(context, claudeResult.models, force = forceProbe)
+                } else {
+                    addLog("Models", "Claude API model fetch failed: ${claudeResult.error ?: "empty model list"}" + (claudeResult.detail?.let { " — $it" } ?: ""))
                 }
                 return@launch
             }
@@ -755,7 +869,8 @@ class AntigravityViewModel : ViewModel() {
     private fun startModelProbe(context: Context, models: List<CliModel>, force: Boolean = false) {
         val isMuse = AuthModeStore.isMuseCore(context)
         val isCodex = AuthModeStore.isCodexCore(context)
-        if (!isMuse && !isCodex && !AuthModeStore.isGeminiKeyMode(context)) return
+        val isClaude = AuthModeStore.isClaudeCore(context)
+        if (!isMuse && !isCodex && !isClaude && !AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
         // Probe entries come from the active provider's service: the
         // onVerdict handler below reads them through this lambda, so
@@ -763,6 +878,7 @@ class AntigravityViewModel : ViewModel() {
         val probeEntriesFor: () -> Map<String, ProbeEntry> = when {
             isMuse -> { { MuseModelProbeService.getEntries(context) } }
             isCodex -> { { CodexModelProbeService.getEntries(context) } }
+            isClaude -> { { ClaudeModelProbeService.getEntries(context) } }
             else -> { { GeminiModelProbeService.getEntries(context) } }
         }
         val launchedJob = viewModelScope.launch {
@@ -823,6 +939,15 @@ class AntigravityViewModel : ViewModel() {
                     onProgress = onProgress,
                     onVerdict = onVerdict
                 )
+            } else if (isClaude) {
+                ClaudeModelProbeService.probeUncachedModels(
+                    context,
+                    models,
+                    prioritizeId = prioritizeId,
+                    forceReprobeUnknown = force,
+                    onProgress = onProgress,
+                    onVerdict = onVerdict
+                )
             } else {
                 GeminiModelProbeService.probeUncachedModels(
                     context,
@@ -856,7 +981,7 @@ class AntigravityViewModel : ViewModel() {
     // that skips failed models, so it is cancelled and restarted
     // with the forced retry.
     fun startModelProbeSweep(context: Context, force: Boolean = false) {
-        if (!AuthModeStore.isGeminiKeyMode(context) && !AuthModeStore.isMuseCore(context) && !AuthModeStore.isCodexCore(context)) return
+        if (!AuthModeStore.isGeminiKeyMode(context) && !AuthModeStore.isMuseCore(context) && !AuthModeStore.isCodexCore(context) && !AuthModeStore.isClaudeCore(context)) return
         if (!force && modelProbeJob?.isActive == true) return
         // Probe base API IDs only: the catalog also carries the ACP
         // effort variants, and variant IDs are not valid Gemini API
@@ -909,13 +1034,30 @@ class AntigravityViewModel : ViewModel() {
     // a UI caller: picking it stops the agy core service (it serves
     // no turn while Muse is active) and refreshes the Muse catalog;
     // picking agy again restores the stored agy auth mode (unchanged
-    // while Muse was active) through setAuthMode. Codex follows the
-    // same shape: the agy core service stops while Codex is active,
-    // and the Codex catalog (from the OpenAI/OpenRouter API for the
-    // active Codex key) refreshes instead.
+    // while Muse was active) through setAuthMode. Codex and Claude
+    // follow the same shape: the agy core service stops while they
+    // are active, and their catalog (from the active key's API)
+    // refreshes instead.
     fun setActiveProviderCore(context: Context, coreId: String) {
         if (!AuthModeStore.setActiveCore(context, coreId)) return
-        if (coreId == ProviderRegistry.CORE_CODEX) {
+        if (coreId == ProviderRegistry.CORE_CLAUDE) {
+            modelProbeJob?.cancel()
+            mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
+            refreshActiveClaudeKeyName(context)
+            stopCoreService(context)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cachedJson = prefs.getString(KEY_CLAUDE_MODELS_JSON, null)
+            val cachedModels = if (!cachedJson.isNullOrBlank()) {
+                AgyModelsService.decodeCliModels(cachedJson)
+            } else {
+                emptyList()
+            }
+            mutableCliModels.value = cachedModels
+            if (cachedModels.isNotEmpty()) {
+                reconcileSelectionWithCatalog(prefs, cachedModels)
+            }
+            refreshCliModels(context, force = true)
+        } else if (coreId == ProviderRegistry.CORE_CODEX) {
             modelProbeJob?.cancel()
             mutableModelProbeEntries.value = CodexModelProbeService.getEntries(context)
             refreshActiveCodexKeyName(context)
@@ -981,6 +1123,20 @@ class AntigravityViewModel : ViewModel() {
         refreshCliModels(context, force = true)
     }
 
+    // A Claude key changed (added, activated, renamed, deleted):
+    // no CLI settings to rewrite and no core to restart — the
+    // driver reads the active key at spawn. Verdicts are stored
+    // per key fingerprint, so switching keys must not wipe them:
+    // load the active key's own verdicts, then refresh the
+    // catalog for that key.
+    fun onClaudeApiKeyChanged(context: Context) {
+        if (!AuthModeStore.isClaudeCore(context)) return
+        modelProbeJob?.cancel()
+        mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
+        refreshActiveClaudeKeyName(context)
+        refreshCliModels(context, force = true)
+    }
+
     // The Codex install state shown by the provider card (install
     // button label and progress). Null before the first install
     // attempt in this process.
@@ -1003,6 +1159,30 @@ class AntigravityViewModel : ViewModel() {
     }
 
     fun isCodexInstalled(context: Context): Boolean = CodexInstaller.isInstalled(context)
+
+    // The Claude install state shown by the provider card (install
+    // button label and progress). Null before the first install
+    // attempt in this process.
+    private val mutableClaudeInstallState = MutableStateFlow<ClaudeInstaller.InstallState?>(null)
+    val claudeInstallState: StateFlow<ClaudeInstaller.InstallState?> = mutableClaudeInstallState.asStateFlow()
+
+    // Downloads and installs the pinned Claude core (see
+    // ClaudeInstaller). Called from the provider card's install
+    // button.
+    fun installClaudeCore(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mutableClaudeInstallState.value = ClaudeInstaller.InstallState.Installing(0f)
+            val result = ClaudeInstaller.install(context) { progress ->
+                mutableClaudeInstallState.value = ClaudeInstaller.InstallState.Installing(progress)
+            }
+            mutableClaudeInstallState.value = result.fold(
+                onSuccess = { ClaudeInstaller.InstallState.Installed(it) },
+                onFailure = { ClaudeInstaller.InstallState.Failed(it.message ?: "install failed") }
+            )
+        }
+    }
+
+    fun isClaudeInstalled(context: Context): Boolean = ClaudeInstaller.isInstalled(context)
 
     private fun adoptCliCatalog(context: Context, models: List<CliModel>) {
         if (models.isEmpty()) return
@@ -1067,9 +1247,9 @@ class AntigravityViewModel : ViewModel() {
         // can still return a non-null summary (CLI /usage, local language
         // server), and adopting its OAuth picker models would contaminate
         // the key-mode catalog. Skip the whole refresh in key mode. The
-        // Muse and Codex providers have no OAuth quota either: their
-        // availability is probe-based, so the same skip applies.
-        if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context)) return
+        // Muse, Codex, and Claude providers have no OAuth quota either:
+        // their availability is probe-based, so the same skip applies.
+        if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context) || AuthModeStore.isClaudeCore(context)) return
         viewModelScope.launch {
             mutableIsQuotaLoading.value = true
             mutableQuotaErrorMessage.value = null
@@ -1152,6 +1332,14 @@ class AntigravityViewModel : ViewModel() {
                 val codexJson = prefs.getString(KEY_CODEX_MODELS_JSON, null)
                 mutableCliModels.value = if (!codexJson.isNullOrBlank()) {
                     AgyModelsService.decodeCliModels(codexJson)
+                } else {
+                    emptyList()
+                }
+            } else if (AuthModeStore.isClaudeCore(context)) {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val claudeJson = prefs.getString(KEY_CLAUDE_MODELS_JSON, null)
+                mutableCliModels.value = if (!claudeJson.isNullOrBlank()) {
+                    AgyModelsService.decodeCliModels(claudeJson)
                 } else {
                     emptyList()
                 }
@@ -2271,6 +2459,7 @@ class AntigravityViewModel : ViewModel() {
                 cancelConversationExecution(convId)
                 removePersistedCliSessionMapping(convId)
                 removePersistedCodexSessionMapping(convId)
+                removePersistedClaudeSessionMapping(convId)
                 dropQueuedMessagesForConversation(convId)
                 saveMessagesForConversation(context, convId, emptyList())
                 conversationManagerDelegate.updateConversationHistoryDirect { list ->
@@ -2365,7 +2554,21 @@ class AntigravityViewModel : ViewModel() {
             appendAssistantError(context, convId, context.getString(R.string.codex_api_key_required_error))
             return
         }
-        if (!isShellCommand && !AuthModeStore.isCodexCore(context) && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
+        // Claude only: the readiness check is the Claude key, not
+        // the Google token or the Gemini key. Without a Claude key
+        // the turn cannot start; the account page is opened so the
+        // user can add one.
+        if (!isShellCommand && AuthModeStore.isClaudeCore(context) && !AuthModeStore.hasClaudeApiKey(context)) {
+            requestOpenApiKeySettings()
+            appendAssistantError(context, convId, context.getString(R.string.claude_api_key_required_error))
+            return
+        }
+        // The generic OAuth/Gemini readiness check exempts every
+        // non-agy core: Muse, Codex, and Claude each checked their
+        // own key above. (The Muse exemption was missing — a
+        // Muse-only user without an OAuth token or Gemini key hit
+        // the Google sign-in dialog here.)
+        if (!isShellCommand && !AuthModeStore.isMuseCore(context) && !AuthModeStore.isCodexCore(context) && !AuthModeStore.isClaudeCore(context) && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
             val keyMode = AuthModeStore.isGeminiKeyMode(context)
             if (keyMode) {
                 requestOpenApiKeySettings()
@@ -2496,6 +2699,42 @@ class AntigravityViewModel : ViewModel() {
                     val turnConvId = convId
                     viewModelScope.launch {
                         val freshEntry = CodexModelProbeService.probeModel(context, selectedId)
+                        if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
+                            blockSendForUnusableModel(context, turnConvId)
+                        } else if (freshEntry.httpCode == 429) {
+                            blockSendForQuotaLimit(context, turnConvId, selectedId, freshEntry)
+                        } else if (mutableIsExecuting.value) {
+                            queueMessage(content, currentAttachments)
+                        } else {
+                            executeAiTurn(context, effectiveContent, turnConvId, currentAttachments, autoTitleSeed)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
+        // Claude only: the catalog carries the exact model IDs the
+        // driver accepts (Anthropic IDs or OpenRouter slugs) and
+        // there are no effort variants, so the probe lookup uses
+        // the selection as-is — no base-ID mapping.
+        if (!isShellCommand && AuthModeStore.isClaudeCore(context)) {
+            val selectedId = selectedModelCliId.value
+            if (selectedId != null) {
+                val cachedEntry = ClaudeModelProbeService.getEntry(context, selectedId)
+                if (cachedEntry?.verdict == ModelChatVerdict.NOT_CHAT) {
+                    blockSendForUnusableModel(context, convId)
+                    return
+                }
+                val retryDue = cachedEntry != null && cachedEntry.isRetryDue(System.currentTimeMillis())
+                if (cachedEntry?.httpCode == 429 && !retryDue) {
+                    blockSendForQuotaLimit(context, convId, selectedId, cachedEntry)
+                    return
+                }
+                if (cachedEntry == null || cachedEntry.verdict == ModelChatVerdict.UNKNOWN || retryDue) {
+                    val turnConvId = convId
+                    viewModelScope.launch {
+                        val freshEntry = ClaudeModelProbeService.probeModel(context, selectedId)
                         if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
                             blockSendForUnusableModel(context, turnConvId)
                         } else if (freshEntry.httpCode == 429) {
@@ -2688,6 +2927,7 @@ class AntigravityViewModel : ViewModel() {
         executingConversations.remove(convId)
         MuseApiService.cancelStream(convId)
         CodexDriver.cancelExecTurn(convId)
+        ClaudeDriver.cancelTurn(convId)
         EngineExecutor.stopAgyProcess(convId)
         if (activeConversationId.value == convId) {
             mutableIsExecuting.value = false
@@ -2720,6 +2960,7 @@ class AntigravityViewModel : ViewModel() {
             executingConversations.remove(targetConvId)
             MuseApiService.cancelStream(targetConvId)
             CodexDriver.cancelExecTurn(targetConvId)
+            ClaudeDriver.cancelTurn(targetConvId)
             EngineExecutor.stopAgyProcess(targetConvId)
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
@@ -2736,6 +2977,7 @@ class AntigravityViewModel : ViewModel() {
             activeExecutionJobs.keys.toList().forEach { nextTurnGeneration(it) }
             activeExecutionJobs.keys.toList().forEach { MuseApiService.cancelStream(it) }
             activeExecutionJobs.keys.toList().forEach { CodexDriver.cancelExecTurn(it) }
+            activeExecutionJobs.keys.toList().forEach { ClaudeDriver.cancelTurn(it) }
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
@@ -2881,6 +3123,7 @@ class AntigravityViewModel : ViewModel() {
                         when {
                             AuthModeStore.isMuseCore(context) -> MuseApiService.cancelStream(convId)
                             AuthModeStore.isCodexCore(context) -> CodexDriver.cancelExecTurn(convId)
+                            AuthModeStore.isClaudeCore(context) -> ClaudeDriver.cancelTurn(convId)
                             else -> EngineExecutor.stopAgyProcess(convId)
                         }
                         updateConvMessages(convId) { list ->
@@ -2964,6 +3207,14 @@ class AntigravityViewModel : ViewModel() {
                     // Codex model — the seed title (prompt excerpt)
                     // stands for Codex turns.
                     runCodexTurn(context, prompt, convId, assistantMsgId, turnStartTime, turnOutputClock, turnFinished, validWsDir)
+                } else if (AuthModeStore.isClaudeCore(context)) {
+                    // Claude only: an ACP turn through the adapter
+                    // (or claude -p fallback), not agy ACP/print.
+                    // The auto-title seed is not passed: the title
+                    // generator runs the CLI print path, which has
+                    // no Claude model — the seed title (prompt
+                    // excerpt) stands for Claude turns.
+                    runClaudeTurn(context, prompt, convId, assistantMsgId, turnStartTime, turnOutputClock, turnFinished, validWsDir)
                 } else {
 
                     val stagedAttachments = mutableListOf<Triple<String, String, String>>()
@@ -4252,6 +4503,169 @@ class AntigravityViewModel : ViewModel() {
                 }
             }
             addLog("Codex", "Turn failed: ${e.message}", isError = true)
+        }
+    }
+
+    private suspend fun runClaudeTurn(
+        context: Context,
+        prompt: String,
+        convId: String,
+        assistantMsgId: String,
+        turnStartTime: Long,
+        turnOutputClock: AtomicLong,
+        turnFinished: AtomicBoolean,
+        workingDir: File?
+    ) {
+        val rawCliId = selectedModelCliId.value?.trim().orEmpty()
+        val cliId = AgyModelsService.cleanModelId(rawCliId)
+            .takeIf { it.isBlank() || AgyModelsService.isUsableStoredModelId(it) }.orEmpty()
+        // The driver accepts the catalog ID as-is: Anthropic IDs
+        // ride session/set_model or --model, OpenRouter slugs ride
+        // the ANTHROPIC_DEFAULT_*_MODEL env vars. Claude has no
+        // effort knob, so none is read here.
+        addLog("Agent", "Claude turn started: prompt='${prompt.take(120)}', model='${cliId.ifEmpty { "default" }}'")
+        val textSb = StringBuilder()
+        val steps = mutableListOf<AgentExecutionStep>()
+        try {
+            val result = ClaudeDriver.executeTurn(
+                context = context,
+                prompt = prompt,
+                modelId = cliId.ifBlank { null },
+                sessionToResume = convIdToClaudeSessionId[convId],
+                workingDir = workingDir,
+                conversationId = convId,
+                onTextDelta = { delta ->
+                    turnOutputClock.set(System.currentTimeMillis())
+                    if (delta.isNotEmpty()) {
+                        textSb.append(delta)
+                        updateConvMessages(convId) { list ->
+                            list.map { msg ->
+                                if (msg.id == assistantMsgId) msg.copy(content = textSb.toString()) else msg
+                            }
+                        }
+                    }
+                },
+                onStep = { step ->
+                    turnOutputClock.set(System.currentTimeMillis())
+                    steps.add(step)
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(steps = steps.toList()) else msg
+                        }
+                    }
+                },
+                onSessionId = { sessionId ->
+                    convIdToClaudeSessionId[convId] = sessionId
+                    persistClaudeSessionMap(context)
+                }
+            )
+            turnFinished.set(true)
+            val finalContent = textSb.toString().trim()
+            val elapsedSec = (System.currentTimeMillis() - turnStartTime) / 1000
+            val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
+            val finalSteps = steps.toList()
+            when (result) {
+                is ClaudeTurnResult.NotInstalled -> {
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = context.getString(R.string.claude_core_not_installed_error), thinking = null, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Claude", "Turn failed: Claude core not installed ($durText)", isError = true)
+                }
+                is ClaudeTurnResult.Success -> {
+                    if (finalContent.isBlank()) {
+                        updateConvMessages(convId) { list ->
+                            list.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(status = MessageStatus.ERROR, content = context.getString(R.string.chat_execution_error, "empty response"), thinking = null, steps = finalSteps, durationText = durText)
+                                } else msg
+                            }
+                        }
+                        addLog("Claude", "Turn finished with empty response ($durText)", isError = true)
+                        return
+                    }
+                    val summaryParts = mutableListOf<String>()
+                    if (finalSteps.any { it.kind == AgentStepKind.ANALYZED }) summaryParts.add(context.getString(R.string.chat_action_explored_file))
+                    if (finalSteps.any { it.kind == AgentStepKind.COMMAND }) summaryParts.add(context.getString(R.string.chat_action_ran_commands))
+                    if (finalSteps.any { it.kind == AgentStepKind.EDITED }) summaryParts.add(context.getString(R.string.chat_action_edited_file))
+                    val actSummary = if (summaryParts.isNotEmpty()) summaryParts.joinToString(", ") else null
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.SENT, content = finalContent, thinking = null, durationText = durText, actionSummary = actSummary, steps = finalSteps)
+                            } else msg
+                        }
+                    }
+                    val tokenText = if (result.inputTokens != null || result.outputTokens != null) {
+                        " Tokens: in=${result.inputTokens ?: "?"} out=${result.outputTokens ?: "?"}."
+                    } else ""
+                    addLog("Agent", "Claude turn completed ($durText).$tokenText Output: ${finalContent.take(150)}")
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = finalContent,
+                            durationText = durText,
+                            isError = false
+                        )
+                    }
+                }
+                is ClaudeTurnResult.Failed -> {
+                    val errorText = when (result.httpCode) {
+                        429 -> if (cliId.isNotBlank()) {
+                            val entry = ClaudeModelProbeService.recordLiveRateLimit(context, cliId, null, result.message)
+                            buildQuotaBlockedMessage(context, cliId, entry)
+                        } else {
+                            context.getString(R.string.chat_execution_error, result.message)
+                        }
+                        503 -> if (cliId.isNotBlank()) {
+                            ClaudeModelProbeService.recordLiveUnavailable(context, cliId, result.message)
+                            context.getString(R.string.chat_model_unavailable_error, selectedModel.value.ifBlank { cliId })
+                        } else {
+                            context.getString(R.string.chat_execution_error, result.message)
+                        }
+                        401, 403 -> context.getString(R.string.claude_api_key_invalid_error)
+                        else -> context.getString(R.string.chat_execution_error, result.message)
+                    }
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, steps = finalSteps, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Claude", "Turn failed: ${result.message} ($durText)", isError = true)
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = errorText,
+                            durationText = durText,
+                            isError = true
+                        )
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            turnFinished.set(true)
+            val errorText = context.getString(R.string.chat_execution_error, e.message ?: "")
+            updateConvMessages(convId) { list ->
+                list.map { msg ->
+                    if (msg.id == assistantMsgId) {
+                        msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, steps = steps.toList())
+                    } else msg
+                }
+            }
+            addLog("Claude", "Turn failed: ${e.message}", isError = true)
         }
     }
 

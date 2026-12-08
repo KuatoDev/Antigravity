@@ -12,12 +12,12 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
-// MUSE and CODEX are registry markers for the Muse direct-API
-// provider and the Codex CLI core only: getMode/setMode store the
-// agy auth mode (OAuth vs Gemini key) and never persist them. Which
-// provider is active comes from the vault's active-core pointer,
-// not from this enum.
-enum class AuthMode { ANTIGRAVITY, GEMINI_KEY, MUSE, CODEX }
+// MUSE, CODEX, and CLAUDE are registry markers for the Muse
+// direct-API provider, the Codex CLI core, and the Claude Code
+// core only: getMode/setMode store the agy auth mode (OAuth vs
+// Gemini key) and never persist them. Which provider is active
+// comes from the vault's active-core pointer, not from this enum.
+enum class AuthMode { ANTIGRAVITY, GEMINI_KEY, MUSE, CODEX, CLAUDE }
 
 // One key in the shared vault. A key is stored once and plugs into
 // any core that supports its kind (see ProviderRegistry cores): the
@@ -102,6 +102,12 @@ object AuthModeStore {
         return getActiveCore(context) == ProviderRegistry.CORE_CODEX
     }
 
+    // True when the Claude core is the active provider. The stored
+    // agy auth mode is untouched while Claude is active.
+    fun isClaudeCore(context: Context): Boolean {
+        return getActiveCore(context) == ProviderRegistry.CORE_CLAUDE
+    }
+
     // The default display name for a key kind, used when the user
     // adds a key without a name and when a stored entry has a blank
     // name. The string comes from resources, never hardcoded.
@@ -111,6 +117,7 @@ object AuthModeStore {
                 KeyKind.MODEL_API_KEY -> R.string.muse_key_default_name
                 KeyKind.OPENAI_API_KEY -> R.string.codex_openai_key_default_name
                 KeyKind.OPENROUTER_API_KEY -> R.string.codex_openrouter_key_default_name
+                KeyKind.ANTHROPIC_API_KEY -> R.string.claude_anthropic_key_default_name
                 else -> R.string.gemini_key_default_name
             }
         )
@@ -385,6 +392,53 @@ object AuthModeStore {
 
     fun hasCodexApiKey(context: Context): Boolean {
         return getCodexApiKey(context).isNotBlank()
+    }
+
+    // Claude wrappers: the claude core's view of the shared vault.
+    // The driver and the probe service read the claude core's
+    // active key through these; other cores never see it. An
+    // Anthropic key and an OpenRouter key are both
+    // Claude-compatible: the driver picks the endpoint and the
+    // env vars from the active key's kind. A raw Gemini key never
+    // plugs in here — Gemini models under Claude go through an
+    // OpenRouter key with a google/gemini-... model.
+    fun getClaudeKeys(context: Context): List<ApiKeyEntry> {
+        return getCompatibleKeys(context, ProviderRegistry.CORE_CLAUDE)
+    }
+
+    fun getActiveClaudeKeyEntry(context: Context): ApiKeyEntry? {
+        return getActiveKeyForCore(context, ProviderRegistry.CORE_CLAUDE)
+    }
+
+    fun getActiveClaudeKeyName(context: Context): String? {
+        return getActiveClaudeKeyEntry(context)?.name
+    }
+
+    fun getClaudeApiKey(context: Context): String {
+        return getActiveClaudeKeyEntry(context)?.key ?: ""
+    }
+
+    fun addClaudeApiKey(context: Context, kind: KeyKind, name: String, key: String): ApiKeyEntry {
+        require(kind == KeyKind.ANTHROPIC_API_KEY || kind == KeyKind.OPENROUTER_API_KEY) {
+            "Claude keys are Anthropic or OpenRouter only"
+        }
+        return addApiKey(context, kind, name, key)
+    }
+
+    fun renameClaudeApiKey(context: Context, id: String, newName: String): Boolean {
+        return renameApiKey(context, id, newName)
+    }
+
+    fun deleteClaudeApiKey(context: Context, id: String): ApiKeyEntry? {
+        return deleteApiKey(context, id)
+    }
+
+    fun setActiveClaudeApiKey(context: Context, id: String): Boolean {
+        return setActiveKeyForCore(context, ProviderRegistry.CORE_CLAUDE, id)
+    }
+
+    fun hasClaudeApiKey(context: Context): Boolean {
+        return getClaudeApiKey(context).isNotBlank()
     }
 
     fun saveGeminiApiKey(context: Context, key: String) {

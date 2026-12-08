@@ -21,6 +21,10 @@ kotlin {
 android {
     namespace = "id.vern.antigravity"
     compileSdk = 36
+    // Pinned NDK for the Claude core's native launcher + shims
+    // (app/src/main/cpp). CI installs exactly this version; bump
+    // deliberately together with the workflow step.
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "id.vern.antigravity"
@@ -31,6 +35,14 @@ android {
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+
+        // arm64 only: every core binary the app runs (agy, Codex,
+        // Claude) is aarch64, and the Claude shims bake in the
+        // aarch64 syscall convention. Building the native helpers
+        // for other ABIs would ship objects that cannot work.
+        ndk {
+            abiFilters += "arm64-v8a"
         }
 
         buildConfigField("int", "GATEWAY_PORT", "45161")
@@ -46,6 +58,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // Claude core native helpers: launcher ELF + LD_PRELOAD shims
+    // (see app/src/main/cpp/CMakeLists.txt). No CMake version pin:
+    // AGP resolves its default, and CI installs cmake;3.22.1.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     androidResources {

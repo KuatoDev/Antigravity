@@ -1264,15 +1264,16 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_sign_in_title),
+                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_sign_in_title),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
                                 )
                                 // UI-R13: in Gemini API key mode there is no Google
-                                // sign-in to invite the user to.
-                                if (!(userEmail == null && (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)))) {
+                                // sign-in to invite the user to. Same for the
+                                // key-based Muse and Claude cores.
+                                if (!(userEmail == null && (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)))) {
                                     Text(
                                         text = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_tap_to_sign_in),
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
@@ -1282,7 +1283,7 @@ fun ChatScreen(
                             }
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_btn_sign_in),
+                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_btn_sign_in),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1903,15 +1904,16 @@ fun ChatScreen(
         ModelSelectorDialog(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
-            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)) null else userQuotaSummary,
-            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)) null else codeAssistTier,
+            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)) null else userQuotaSummary,
+            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)) null else codeAssistTier,
             cliModels = cliModels,
             probeEntries = modelProbeEntries,
             sweepState = modelProbeSweepState,
-            isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context),
-            // Muse with no key yet has no catalog to pick from: the
-            // picker says so instead of showing an empty list.
-            modelsEmptyMessage = if (AuthModeStore.isMuseCore(context) && !AuthModeStore.hasMuseApiKey(context)) stringResource(R.string.muse_not_configured) else null,
+            isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context),
+            // Muse or Claude with no key yet has no catalog to pick
+            // from: the picker says so instead of showing an empty
+            // list.
+            modelsEmptyMessage = if (AuthModeStore.isMuseCore(context) && !AuthModeStore.hasMuseApiKey(context)) stringResource(R.string.muse_not_configured) else if (AuthModeStore.isClaudeCore(context) && !AuthModeStore.hasClaudeApiKey(context)) stringResource(R.string.claude_not_configured) else null,
             formatRetryDuration = { seconds -> viewModel.formatRetryDuration(context, seconds) },
             quotaLabel = { entry -> viewModel.quotaLabel(context, entry) },
             modelsErrorMessage = quotaErrorMessage,
