@@ -37,11 +37,56 @@ data class ProviderInfo(
     val envOverrides: Map<String, String> = emptyMap()
 )
 
+enum class KeyKind {
+    GEMINI_API_KEY,
+    ANTHROPIC_API_KEY,
+    OPENROUTER_API_KEY,
+    OPENAI_API_KEY,
+    MODEL_API_KEY
+}
+
+// One core and the key kinds it can plug in. Keys live once in a
+// shared vault; a core's picker lists the compatible keys from that
+// pool, so the user never re-enters the same key for another core.
+// A raw Gemini API key plugs into agy only, never directly into
+// Claude Code: Gemini models under the Claude core go through an
+// OpenRouter key with a google/gemini-... model override. An
+// OpenRouter key plugs into Claude Code and into Codex as a custom
+// provider, since OpenRouter speaks the OpenAI-compatible protocol.
+data class CoreInfo(
+    val id: String,
+    val supportedKeyKinds: List<KeyKind>
+)
+
 object ProviderRegistry {
     val ANTIGRAVITY = ProviderInfo(id = "antigravity", core = "agy", authMode = AuthMode.ANTIGRAVITY)
     val GEMINI = ProviderInfo(id = "gemini", core = "agy", authMode = AuthMode.GEMINI_KEY)
 
     val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI)
+
+    const val CORE_AGY = "agy"
+    const val CORE_CLAUDE = "claude"
+    const val CORE_CODEX = "codex"
+    const val CORE_MUSE = "muse"
+
+    val cores: List<CoreInfo> = listOf(
+        CoreInfo(CORE_AGY, listOf(KeyKind.GEMINI_API_KEY)),
+        CoreInfo(CORE_CLAUDE, listOf(KeyKind.ANTHROPIC_API_KEY, KeyKind.OPENROUTER_API_KEY)),
+        CoreInfo(CORE_CODEX, listOf(KeyKind.OPENAI_API_KEY, KeyKind.OPENROUTER_API_KEY)),
+        CoreInfo(CORE_MUSE, listOf(KeyKind.MODEL_API_KEY))
+    )
+
+    fun coreInfo(coreId: String): CoreInfo? =
+        cores.firstOrNull { it.id == coreId }
+
+    fun supportedKeyKinds(coreId: String): List<KeyKind> =
+        coreInfo(coreId)?.supportedKeyKinds ?: emptyList()
+
+    fun isKeyCompatible(kind: KeyKind, coreId: String): Boolean =
+        kind in supportedKeyKinds(coreId)
+
+    fun compatibleKeys(keys: List<ApiKeyEntry>, coreId: String): List<ApiKeyEntry> =
+        keys.filter { isKeyCompatible(it.kind, coreId) }
 
     fun forAuthMode(mode: AuthMode): ProviderInfo =
         providers.firstOrNull { it.authMode == mode } ?: GEMINI

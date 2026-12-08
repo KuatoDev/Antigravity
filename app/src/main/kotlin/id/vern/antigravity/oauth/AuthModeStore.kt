@@ -14,25 +14,44 @@ import java.util.UUID
 
 enum class AuthMode { ANTIGRAVITY, GEMINI_KEY }
 
-// One named Gemini API key in the key ring. The provider id comes
-// from ProviderRegistry so later providers reuse the same shape.
-data class GeminiApiKeyEntry(
+// One key in the shared vault. A key is stored once and plugs into
+// any core that supports its kind (see ProviderRegistry cores): the
+// user enters a key once and never re-enters it for another core.
+// baseUrl is a per-key endpoint override (e.g. an OpenRouter key
+// points at https://openrouter.ai/api); modelOverride picks the model
+// for that key (e.g. google/gemini-... on an OpenRouter key under the
+// Claude core, since a raw Gemini API key cannot be injected into
+// Claude Code directly). Both are null unless the kind needs them.
+data class ApiKeyEntry(
     val id: String,
-    val provider: String,
+    val kind: KeyKind,
     val name: String,
-    val key: String
+    val key: String,
+    val baseUrl: String? = null,
+    val modelOverride: String? = null
 )
 
 object AuthModeStore {
 
-    private const val TAG = "GeminiKeyRing"
+    private const val TAG = "ApiKeyVault"
     private const val MODE_PREFS_NAME = "auth_mode_prefs"
     private const val KEY_MODE = "auth_mode"
     private const val GEMINI_KEY_PREFS_NAME = "gemini_api_key_prefs"
     private const val ENCRYPTED_GEMINI_KEY_PREFS_NAME = "gemini_api_key_prefs_encrypted"
     private const val KEY_GEMINI_API_KEY = "gemini_api_key"
     private const val KEY_GEMINI_KEYS_JSON = "gemini_api_keys_json"
+    private const val KEY_VAULT_JSON = "api_key_vault_json"
     private const val KEY_OAUTH_RISK_ACK = "oauth_risk_acknowledged"
+
+    // The vault: every key once, plus one active-key pointer per core
+    // and the global active-core pointer. Switching cores keeps the
+    // current key when the new core supports its kind, otherwise the
+    // new core falls back to its own last active key.
+    private data class Vault(
+        val keys: List<ApiKeyEntry>,
+        val activeKeyByCore: Map<String, String>,
+        val activeCore: String
+    )
 
     fun getMode(context: Context): AuthMode {
         val prefs = context.applicationContext.getSharedPreferences(MODE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -66,22 +85,165 @@ object AuthModeStore {
         return getMode(context) == AuthMode.GEMINI_KEY
     }
 
-    fun getGeminiKeys(context: Context): List<GeminiApiKeyEntry> {
-        val (entries, _) = readKeyRing(context)
+    // All keys in the shared vault, for pickers that list them.
+    fun getVaultKeys(context: Context): List<ApiKeyEntry> {
         val defaultName = context.getString(R.string.gemini_key_default_name)
-        return entries.map { if (it.name.isBlank()) it.copy(name = defaultName) else it }
+        return readVault(context).keys.map { if (it.name.isBlank()) it.copy(name = defaultName) else it }
     }
 
-    fun getActiveGeminiKeyEntry(context: Context): GeminiApiKeyEntry? {
-        val (entries, activeId) = readKeyRing(context)
-        if (entries.isEmpty()) return null
-        val active = entries.firstOrNull { it.id == activeId }
+    // The keys one core can plug in: the shared pool filtered by the
+    // core's supported kinds. A picker must only offer these.
+    fun getCompatibleKeys(context: Context, coreId: String): List<ApiKeyEntry> {
+        return ProviderRegistry.compatibleKeys(getVaultKeys(context), coreId)
+    }
+
+    fun getActiveCore(context: Context): String {
+        return readVault(context).activeCore
+    }
+
+    fun setActiveCore(context: Context, coreId: String): Boolean {
+        if (ProviderRegistry.coreInfo(coreId) == null) return false
+        val vault = readVault(context)
+        val oldCore = vault.activeCore
+        if (oldCore == coreId) return true
+        val currentKey = vault.keys.firstOrNull { it.id == vault.activeKeyByCore[oldCore] }
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        val line = if (currentKey != null && ProviderRegistry.isKeyCompatible(currentKey.kind, coreId)) {
+            pointers[coreId] = currentKey.id
+            "Active core switched to $coreId, kept key '${currentKey.name}'"
+        } else {
+            val fallback = vault.keys.firstOrNull { it.id == pointers[coreId] }
+            if (fallback != null) "Active core switched to $coreId, fell back to '${fallback.name}'"
+            else "Active core switched to $coreId, no key for this core yet"
+        }
+        writeVault(context, vault.copy(activeCore = coreId, activeKeyByCore = pointers))
+        Log.d("ProviderRegistry", line)
+        AppLogger.d("ProviderRegistry", line)
+        return true
+    }
+
+    fun getActiveKeyForCore(context: Context, coreId: String): ApiKeyEntry? {
+        val vault = readVault(context)
+        val activeId = vault.activeKeyByCore[coreId] ?: return null
+        val active = vault.keys.firstOrNull { it.id == activeId }
         if (active != null) return active
         // Stale pointer (entry deleted out of band): repair it to the
-        // first key instead of reporting no key.
-        val first = entries.first()
-        writeKeyRing(context, entries, first.id)
-        return first
+        // first compatible key instead of reporting no key.
+        val fallback = vault.keys.firstOrNull { ProviderRegistry.isKeyCompatible(it.kind, coreId) }
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        if (fallback != null) pointers[coreId] = fallback.id else pointers.remove(coreId)
+        writeVault(context, vault.copy(activeKeyByCore = pointers))
+        return fallback
+    }
+
+    fun getActiveKeyEntry(context: Context): ApiKeyEntry? {
+        return getActiveKeyForCore(context, getActiveCore(context))
+    }
+
+    fun setActiveKeyForCore(context: Context, coreId: String, keyId: String): Boolean {
+        if (ProviderRegistry.coreInfo(coreId) == null) return false
+        val vault = readVault(context)
+        val target = vault.keys.firstOrNull { it.id == keyId } ?: return false
+        if (!ProviderRegistry.isKeyCompatible(target.kind, coreId)) {
+            val line = "Key '${target.name}' (${target.kind}) is not compatible with core $coreId"
+            Log.w(TAG, line)
+            AppLogger.e(TAG, line)
+            return false
+        }
+        val oldId = vault.activeKeyByCore[coreId]
+        if (oldId == keyId) return true
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        pointers[coreId] = keyId
+        writeVault(context, vault.copy(activeKeyByCore = pointers))
+        val oldName = vault.keys.firstOrNull { it.id == oldId }?.name
+        val line = "Key activated for core $coreId: '${oldName ?: "?"}' -> '${target.name}' (id $keyId)"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        return true
+    }
+
+    fun addApiKey(
+        context: Context,
+        kind: KeyKind,
+        name: String,
+        key: String,
+        baseUrl: String? = null,
+        modelOverride: String? = null
+    ): ApiKeyEntry {
+        val vault = readVault(context)
+        val entry = ApiKeyEntry(
+            id = UUID.randomUUID().toString(),
+            kind = kind,
+            name = name.trim().ifBlank { context.getString(R.string.gemini_key_default_name) },
+            key = key.trim(),
+            baseUrl = baseUrl?.trim()?.ifBlank { null },
+            modelOverride = modelOverride?.trim()?.ifBlank { null }
+        )
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        for (core in ProviderRegistry.cores) {
+            if (!ProviderRegistry.isKeyCompatible(kind, core.id)) continue
+            if (core.id == vault.activeCore || !pointers.containsKey(core.id)) {
+                pointers[core.id] = entry.id
+            }
+        }
+        writeVault(context, vault.copy(keys = vault.keys + entry, activeKeyByCore = pointers))
+        val line = "Key added: '${entry.name}' (kind $kind, id ${entry.id}, key ${keyFingerprintShort(entry.key)})"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        return entry
+    }
+
+    fun renameApiKey(context: Context, id: String, newName: String): Boolean {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) return false
+        val vault = readVault(context)
+        val target = vault.keys.firstOrNull { it.id == id } ?: return false
+        if (target.name == cleanName) return true
+        val updated = vault.keys.map { if (it.id == id) it.copy(name = cleanName) else it }
+        writeVault(context, vault.copy(keys = updated))
+        val line = "Key renamed: '${target.name}' -> '$cleanName' (id $id)"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        return true
+    }
+
+    fun deleteApiKey(context: Context, id: String): ApiKeyEntry? {
+        val vault = readVault(context)
+        val target = vault.keys.firstOrNull { it.id == id } ?: return null
+        val remaining = vault.keys.filter { it.id != id }
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        val fallbacks = mutableListOf<Pair<String, ApiKeyEntry>>()
+        for ((coreId, activeId) in vault.activeKeyByCore) {
+            if (activeId != id) continue
+            val fallback = remaining.firstOrNull { ProviderRegistry.isKeyCompatible(it.kind, coreId) }
+            if (fallback != null) {
+                pointers[coreId] = fallback.id
+                fallbacks.add(coreId to fallback)
+            } else {
+                pointers.remove(coreId)
+            }
+        }
+        writeVault(context, vault.copy(keys = remaining, activeKeyByCore = pointers))
+        val line = "Key deleted: '${target.name}' (kind ${target.kind}, id $id, key ${keyFingerprintShort(target.key)})"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        for ((coreId, fallback) in fallbacks) {
+            val fallbackLine = "Core $coreId active key fell back to '${fallback.name}'"
+            Log.d(TAG, fallbackLine)
+            AppLogger.d(TAG, fallbackLine)
+        }
+        return target
+    }
+
+    // Gemini wrappers: the agy core's view of the shared vault. The
+    // six key-injection sites read the agy core's active key through
+    // getGeminiApiKey; other cores never see it.
+    fun getGeminiKeys(context: Context): List<ApiKeyEntry> {
+        return getCompatibleKeys(context, ProviderRegistry.CORE_AGY)
+    }
+
+    fun getActiveGeminiKeyEntry(context: Context): ApiKeyEntry? {
+        return getActiveKeyForCore(context, ProviderRegistry.CORE_AGY)
     }
 
     fun getActiveGeminiKeyName(context: Context): String? {
@@ -92,64 +254,29 @@ object AuthModeStore {
         return getActiveGeminiKeyEntry(context)?.key ?: ""
     }
 
-    fun addGeminiApiKey(context: Context, name: String, key: String): GeminiApiKeyEntry {
-        val (entries, _) = readKeyRing(context)
-        val entry = GeminiApiKeyEntry(
-            id = UUID.randomUUID().toString(),
-            provider = ProviderRegistry.GEMINI.id,
-            name = name.trim().ifBlank { context.getString(R.string.gemini_key_default_name) },
-            key = key.trim()
-        )
-        writeKeyRing(context, entries + entry, entry.id)
-        val line = "Key added: '${entry.name}' (id ${entry.id}, key ${keyFingerprintShort(entry.key)})"
-        Log.d(TAG, line)
-        AppLogger.d(TAG, line)
-        return entry
+    fun addGeminiApiKey(context: Context, name: String, key: String): ApiKeyEntry {
+        return addApiKey(context, KeyKind.GEMINI_API_KEY, name, key)
     }
 
     fun renameGeminiApiKey(context: Context, id: String, newName: String): Boolean {
-        val cleanName = newName.trim()
-        if (cleanName.isBlank()) return false
-        val (entries, activeId) = readKeyRing(context)
-        val target = entries.firstOrNull { it.id == id } ?: return false
-        if (target.name == cleanName) return true
-        writeKeyRing(context, entries.map { if (it.id == id) it.copy(name = cleanName) else it }, activeId)
-        val line = "Key renamed: '${target.name}' -> '$cleanName' (id $id)"
-        Log.d(TAG, line)
-        AppLogger.d(TAG, line)
-        return true
+        return renameApiKey(context, id, newName)
     }
 
-    fun deleteGeminiApiKey(context: Context, id: String): GeminiApiKeyEntry? {
-        val (entries, activeId) = readKeyRing(context)
-        val target = entries.firstOrNull { it.id == id } ?: return null
-        val remaining = entries.filter { it.id != id }
-        val newActiveId = if (activeId == id) remaining.firstOrNull()?.id else activeId
-        writeKeyRing(context, remaining, newActiveId)
-        val line = "Key deleted: '${target.name}' (id $id, key ${keyFingerprintShort(target.key)})"
-        Log.d(TAG, line)
-        AppLogger.d(TAG, line)
-        return target
+    fun deleteGeminiApiKey(context: Context, id: String): ApiKeyEntry? {
+        return deleteApiKey(context, id)
     }
 
     fun setActiveGeminiApiKey(context: Context, id: String): Boolean {
-        val (entries, activeId) = readKeyRing(context)
-        val target = entries.firstOrNull { it.id == id } ?: return false
-        if (activeId == id) return true
-        writeKeyRing(context, entries, id)
-        val oldName = entries.firstOrNull { it.id == activeId }?.name
-        val line = "Key activated: '${oldName ?: "?"}' -> '${target.name}' (id $id)"
-        Log.d(TAG, line)
-        AppLogger.d(TAG, line)
-        return true
+        return setActiveKeyForCore(context, ProviderRegistry.CORE_AGY, id)
     }
 
     fun saveGeminiApiKey(context: Context, key: String) {
         val cleanKey = key.trim()
         val active = getActiveGeminiKeyEntry(context)
         if (active != null) {
-            val (entries, activeId) = readKeyRing(context)
-            writeKeyRing(context, entries.map { if (it.id == active.id) it.copy(key = cleanKey) else it }, activeId)
+            val vault = readVault(context)
+            val updated = vault.keys.map { if (it.id == active.id) it.copy(key = cleanKey) else it }
+            writeVault(context, vault.copy(keys = updated))
             val line = "Key value updated: '${active.name}' (id ${active.id}, key ${keyFingerprintShort(cleanKey)})"
             Log.d(TAG, line)
             AppLogger.d(TAG, line)
@@ -160,6 +287,11 @@ object AuthModeStore {
 
     fun clearGeminiApiKey(context: Context) {
         val appContext = context.applicationContext
+        val vault = readVault(context)
+        val remaining = vault.keys.filter { it.kind != KeyKind.GEMINI_API_KEY }
+        val pointers = vault.activeKeyByCore.toMutableMap()
+        pointers.remove(ProviderRegistry.CORE_AGY)
+        writeVault(context, vault.copy(keys = remaining, activeKeyByCore = pointers))
         getEncryptedPrefs(appContext)?.edit()
             ?.remove(KEY_GEMINI_API_KEY)
             ?.remove(KEY_GEMINI_KEYS_JSON)
@@ -174,72 +306,141 @@ object AuthModeStore {
         AppLogger.d(TAG, line)
     }
 
-    private fun readKeyRing(context: Context): Pair<List<GeminiApiKeyEntry>, String?> {
+    private fun readVault(context: Context): Vault {
         val appContext = context.applicationContext
         val encryptedPrefs = getEncryptedPrefs(appContext)
         val plainPrefs = appContext.getSharedPreferences(GEMINI_KEY_PREFS_NAME, Context.MODE_PRIVATE)
-        val encryptedRaw = encryptedPrefs?.getString(KEY_GEMINI_KEYS_JSON, null)
+        val encryptedRaw = encryptedPrefs?.getString(KEY_VAULT_JSON, null)
         if (encryptedRaw != null) {
-            parseKeyRingJson(encryptedRaw)?.let { return it }
+            parseVaultJson(encryptedRaw)?.let { return it }
         }
-        val plainRaw = plainPrefs.getString(KEY_GEMINI_KEYS_JSON, null)
+        val plainRaw = plainPrefs.getString(KEY_VAULT_JSON, null)
         if (plainRaw != null) {
-            parseKeyRingJson(plainRaw)?.let { parsed ->
+            parseVaultJson(plainRaw)?.let { parsed ->
                 if (encryptedPrefs != null) {
-                    writeKeyRing(appContext, parsed.first, parsed.second)
-                    plainPrefs.edit().remove(KEY_GEMINI_KEYS_JSON).apply()
+                    writeVault(appContext, parsed)
+                    plainPrefs.edit().remove(KEY_VAULT_JSON).apply()
                 }
                 return parsed
             }
         }
+        val encryptedRingRaw = encryptedPrefs?.getString(KEY_GEMINI_KEYS_JSON, null)
+        if (encryptedRingRaw != null) {
+            migrateKeyRingJson(appContext, encryptedRingRaw)?.let { return it }
+        }
+        val plainRingRaw = plainPrefs.getString(KEY_GEMINI_KEYS_JSON, null)
+        if (plainRingRaw != null) {
+            migrateKeyRingJson(appContext, plainRingRaw)?.let { return it }
+        }
         return migrateLegacySingleKey(appContext)
     }
 
-    private fun parseKeyRingJson(raw: String): Pair<List<GeminiApiKeyEntry>, String?>? {
+    private fun parseVaultJson(raw: String): Vault? {
         return try {
+            val root = JSONObject(raw)
+            val activeCore = root.optString("activeCore", "").ifBlank { ProviderRegistry.CORE_AGY }
+            val pointersObj = root.optJSONObject("activeKeyByCore")
+            val pointers = mutableMapOf<String, String>()
+            if (pointersObj != null) {
+                val keys = pointersObj.keys()
+                while (keys.hasNext()) {
+                    val coreId = keys.next()
+                    val keyId = pointersObj.optString(coreId, "").trim()
+                    if (keyId.isNotBlank()) pointers[coreId] = keyId
+                }
+            }
+            val arr = root.optJSONArray("keys") ?: return null
+            val entries = mutableListOf<ApiKeyEntry>()
+            for (i in 0 until arr.length()) {
+                parseVaultEntry(arr.optJSONObject(i))?.let { entries.add(it) }
+            }
+            Vault(entries, pointers, activeCore)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun parseVaultEntry(obj: JSONObject?): ApiKeyEntry? {
+        if (obj == null) return null
+        val id = obj.optString("id", "").trim()
+        val key = obj.optString("key", "")
+        if (id.isBlank() || key.isBlank()) return null
+        val kind = KeyKind.entries.firstOrNull { it.name == obj.optString("kind", "") }
+            ?: return null
+        return ApiKeyEntry(
+            id = id,
+            kind = kind,
+            name = obj.optString("name", "").trim(),
+            key = key,
+            baseUrl = obj.optString("baseUrl", "").trim().ifBlank { null },
+            modelOverride = obj.optString("modelOverride", "").trim().ifBlank { null }
+        )
+    }
+
+    private fun writeVault(context: Context, vault: Vault) {
+        val root = JSONObject()
+        root.put("activeCore", vault.activeCore)
+        val pointersObj = JSONObject()
+        for ((coreId, keyId) in vault.activeKeyByCore) {
+            pointersObj.put(coreId, keyId)
+        }
+        root.put("activeKeyByCore", pointersObj)
+        val arr = JSONArray()
+        for (entry in vault.keys) {
+            arr.put(JSONObject().apply {
+                put("id", entry.id)
+                put("kind", entry.kind.name)
+                put("name", entry.name)
+                put("key", entry.key)
+                entry.baseUrl?.let { put("baseUrl", it) }
+                entry.modelOverride?.let { put("modelOverride", it) }
+            })
+        }
+        root.put("keys", arr)
+        vaultPrefs(context).edit().putString(KEY_VAULT_JSON, root.toString()).apply()
+    }
+
+    private fun vaultPrefs(context: Context): SharedPreferences {
+        return getEncryptedPrefs(context.applicationContext)
+            ?: context.applicationContext.getSharedPreferences(GEMINI_KEY_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    // The Phase 1 key ring stored one global list; its keys become
+    // vault keys of kind Gemini, active for the agy core.
+    private fun migrateKeyRingJson(context: Context, raw: String): Vault? {
+        val vault = try {
             val root = JSONObject(raw)
             val activeId = root.optString("activeId", "").ifBlank { null }
             val arr = root.optJSONArray("keys") ?: return null
-            val entries = mutableListOf<GeminiApiKeyEntry>()
+            val entries = mutableListOf<ApiKeyEntry>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "").trim()
                 val key = obj.optString("key", "")
                 if (id.isBlank() || key.isBlank()) continue
                 entries.add(
-                    GeminiApiKeyEntry(
+                    ApiKeyEntry(
                         id = id,
-                        provider = obj.optString("provider", ProviderRegistry.GEMINI.id).ifBlank { ProviderRegistry.GEMINI.id },
+                        kind = KeyKind.GEMINI_API_KEY,
                         name = obj.optString("name", "").trim(),
                         key = key
                     )
                 )
             }
-            Pair(entries, activeId)
+            val pointers = if (activeId != null) mapOf(ProviderRegistry.CORE_AGY to activeId) else emptyMap()
+            Vault(entries, pointers, ProviderRegistry.CORE_AGY)
         } catch (e: Exception) {
-            null
+            return null
         }
-    }
-
-    private fun writeKeyRing(context: Context, entries: List<GeminiApiKeyEntry>, activeId: String?) {
-        val root = JSONObject()
-        if (activeId != null) root.put("activeId", activeId)
-        val arr = JSONArray()
-        for (entry in entries) {
-            arr.put(JSONObject().apply {
-                put("id", entry.id)
-                put("provider", entry.provider)
-                put("name", entry.name)
-                put("key", entry.key)
-            })
-        }
-        root.put("keys", arr)
-        keyRingPrefs(context).edit().putString(KEY_GEMINI_KEYS_JSON, root.toString()).apply()
-    }
-
-    private fun keyRingPrefs(context: Context): SharedPreferences {
-        return getEncryptedPrefs(context.applicationContext)
-            ?: context.applicationContext.getSharedPreferences(GEMINI_KEY_PREFS_NAME, Context.MODE_PRIVATE)
+        writeVault(context, vault)
+        val appContext = context.applicationContext
+        getEncryptedPrefs(appContext)?.edit()?.remove(KEY_GEMINI_KEYS_JSON)?.apply()
+        appContext.getSharedPreferences(GEMINI_KEY_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_GEMINI_KEYS_JSON).apply()
+        val line = "Key vault migrated: ${vault.keys.size} key(s) moved from the key ring"
+        Log.d(TAG, line)
+        AppLogger.d(TAG, line)
+        return vault
     }
 
     private fun readLegacySingleKey(context: Context): String {
@@ -252,23 +453,28 @@ object AuthModeStore {
             .getString(KEY_GEMINI_API_KEY, null) ?: ""
     }
 
-    private fun migrateLegacySingleKey(context: Context): Pair<List<GeminiApiKeyEntry>, String?> {
+    private fun migrateLegacySingleKey(context: Context): Vault {
         val legacy = readLegacySingleKey(context)
-        if (legacy.isBlank()) return Pair(emptyList(), null)
-        val entry = GeminiApiKeyEntry(
+        if (legacy.isBlank()) return Vault(emptyList(), emptyMap(), ProviderRegistry.CORE_AGY)
+        val entry = ApiKeyEntry(
             id = UUID.randomUUID().toString(),
-            provider = ProviderRegistry.GEMINI.id,
+            kind = KeyKind.GEMINI_API_KEY,
             name = context.getString(R.string.gemini_key_default_name),
             key = legacy
         )
-        writeKeyRing(context, listOf(entry), entry.id)
+        val vault = Vault(
+            listOf(entry),
+            mapOf(ProviderRegistry.CORE_AGY to entry.id),
+            ProviderRegistry.CORE_AGY
+        )
+        writeVault(context, vault)
         getEncryptedPrefs(context.applicationContext)?.edit()?.remove(KEY_GEMINI_API_KEY)?.apply()
         context.applicationContext.getSharedPreferences(GEMINI_KEY_PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove(KEY_GEMINI_API_KEY).apply()
-        val line = "Key ring migrated: legacy key moved in as '${entry.name}' (key ${keyFingerprintShort(legacy)})"
+        val line = "Key vault migrated: legacy key moved in as '${entry.name}' (key ${keyFingerprintShort(legacy)})"
         Log.d(TAG, line)
         AppLogger.d(TAG, line)
-        return Pair(listOf(entry), entry.id)
+        return vault
     }
 
     private fun keyFingerprintShort(key: String): String {

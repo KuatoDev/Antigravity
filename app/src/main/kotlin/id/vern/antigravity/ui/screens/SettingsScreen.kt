@@ -64,7 +64,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
-import id.vern.antigravity.oauth.GeminiApiKeyEntry
+import id.vern.antigravity.oauth.ApiKeyEntry
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.GeminiModelProbeService
@@ -3782,7 +3782,7 @@ fun AccountSettingsPage(
     var activeGeminiKeyId by remember { mutableStateOf(AuthModeStore.getActiveGeminiKeyEntry(context)?.id) }
     var geminiKeyNameInput by remember { mutableStateOf("") }
     var geminiKeyInput by remember { mutableStateOf("") }
-    var renameTarget by remember { mutableStateOf<GeminiApiKeyEntry?>(null) }
+    var renameTarget by remember { mutableStateOf<ApiKeyEntry?>(null) }
     var renameInput by remember { mutableStateOf("") }
     val refreshGeminiKeys = {
         geminiKeys = AuthModeStore.getGeminiKeys(context)
