@@ -761,9 +761,9 @@ class AntigravityViewModel : ViewModel() {
         // onVerdict handler below reads them through this lambda, so
         // the same selection-clearing logic serves all providers.
         val probeEntriesFor: () -> Map<String, ProbeEntry> = when {
-            isMuse -> { MuseModelProbeService.getEntries(context) }
-            isCodex -> { CodexModelProbeService.getEntries(context) }
-            else -> { GeminiModelProbeService.getEntries(context) }
+            isMuse -> { { MuseModelProbeService.getEntries(context) } }
+            isCodex -> { { CodexModelProbeService.getEntries(context) } }
+            else -> { { GeminiModelProbeService.getEntries(context) } }
         }
         val launchedJob = viewModelScope.launch {
             mutableModelProbeSweepState.value = ModelProbeSweepState(sweeping = true)
