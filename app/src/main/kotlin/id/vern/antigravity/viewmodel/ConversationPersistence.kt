@@ -168,6 +168,8 @@ object ConversationPersistence {
                     }
                     if (msg.durationText != null) put("durationText", msg.durationText)
                     if (msg.actionSummary != null) put("actionSummary", msg.actionSummary)
+                    if (msg.provider != null) put("provider", msg.provider)
+                    if (msg.modelId != null) put("modelId", msg.modelId)
                     if (msg.steps.isNotEmpty()) {
                         val stepsArr = JSONArray()
                         for (s in msg.steps) {
@@ -321,7 +323,9 @@ object ConversationPersistence {
                         codeBlocks = codeBlocks,
                         durationText = if (obj.has("durationText")) obj.getString("durationText") else null,
                         actionSummary = if (obj.has("actionSummary")) obj.getString("actionSummary") else null,
-                        steps = steps
+                        steps = steps,
+                        provider = if (obj.has("provider")) obj.getString("provider") else null,
+                        modelId = if (obj.has("modelId")) obj.getString("modelId") else null
                     )
                 )
             }

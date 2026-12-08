@@ -126,7 +126,11 @@ data class ChatMessage(
     val steps: List<AgentExecutionStep> = emptyList(),
     val durationText: String? = null,
     val actionSummary: String? = null,
-    val fileChanges: TurnFileChanges? = null
+    val fileChanges: TurnFileChanges? = null,
+    // Provider id and model id of the turn that produced this message;
+    // null for turns written before this field existed.
+    val provider: String? = null,
+    val modelId: String? = null
 ) {
     val attachedFiles: List<AttachedFile> get() = attachments
 

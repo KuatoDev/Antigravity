@@ -73,6 +73,7 @@ import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.oauth.AccountManager
+import id.vern.antigravity.oauth.ProviderRegistry
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.service.CoreServerService
 import id.vern.antigravity.service.ForegroundNotification
@@ -433,6 +434,9 @@ class AntigravityViewModel : ViewModel() {
         try {
             loadPersistedCliSessionMap(AntigravityApp.instance)
         } catch (e: Exception) {}
+        try {
+            refreshActiveGeminiKeyName(AntigravityApp.instance)
+        } catch (e: Exception) {}
         AppLogger.setHandler { tag, message, isError ->
             val entry = ExecutionLogEntry(
                 tag = tag,
@@ -499,6 +503,13 @@ class AntigravityViewModel : ViewModel() {
 
     private val mutableModelProbeEntries = MutableStateFlow<Map<String, ProbeEntry>>(emptyMap())
     val modelProbeEntries: StateFlow<Map<String, ProbeEntry>> = mutableModelProbeEntries.asStateFlow()
+
+    private val mutableActiveGeminiKeyName = MutableStateFlow<String?>(null)
+    val activeGeminiKeyName: StateFlow<String?> = mutableActiveGeminiKeyName.asStateFlow()
+
+    fun refreshActiveGeminiKeyName(context: Context) {
+        mutableActiveGeminiKeyName.value = AuthModeStore.getActiveGeminiKeyName(context)
+    }
 
     private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
     val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
@@ -667,6 +678,7 @@ class AntigravityViewModel : ViewModel() {
 
     fun setAuthMode(context: Context, mode: AuthMode) {
         AuthModeStore.setMode(context, mode)
+        refreshActiveGeminiKeyName(context)
         modelProbeJob?.cancel()
         mutableModelProbeEntries.value = emptyMap()
         CliSettingsService.applyAuthMode(context)
@@ -693,8 +705,10 @@ class AntigravityViewModel : ViewModel() {
         CliSettingsService.applyAuthMode(context)
         restartCoreService(context)
         modelProbeJob?.cancel()
-        GeminiModelProbeService.clearVerdicts(context)
-        mutableModelProbeEntries.value = emptyMap()
+        // Verdicts are stored per key fingerprint, so switching keys
+        // must not wipe them: load the active key's own verdicts.
+        mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
+        refreshActiveGeminiKeyName(context)
         refreshCliModels(context, force = true)
     }
 
@@ -1994,7 +2008,9 @@ class AntigravityViewModel : ViewModel() {
             id = UUID.randomUUID().toString(),
             role = MessageRole.USER,
             content = effectiveContent,
-            attachments = currentAttachments
+            attachments = currentAttachments,
+            provider = ProviderRegistry.currentProviderId(context),
+            modelId = selectedModelCliId.value
         )
         val updatedMessages = mutableChatMessages.value + userMessage
         mutableChatMessages.value = updatedMessages
@@ -2029,7 +2045,9 @@ class AntigravityViewModel : ViewModel() {
                 role = MessageRole.ASSISTANT,
                 content = context.getString(if (keyMode) R.string.chat_api_key_required_error else R.string.chat_auth_required_error),
                 status = MessageStatus.SENT,
-                thinking = null
+                thinking = null,
+                provider = ProviderRegistry.currentProviderId(context),
+                modelId = selectedModelCliId.value
             )
             val finalMessages = updatedMessages + assistantMsg
             mutableChatMessages.value = finalMessages
@@ -2087,7 +2105,9 @@ class AntigravityViewModel : ViewModel() {
             role = MessageRole.ASSISTANT,
             content = message,
             status = MessageStatus.SENT,
-            thinking = null
+            thinking = null,
+            provider = ProviderRegistry.currentProviderId(context),
+            modelId = selectedModelCliId.value
         )
         val finalMessages = mutableChatMessages.value + assistantMsg
         mutableChatMessages.value = finalMessages
@@ -2425,7 +2445,9 @@ class AntigravityViewModel : ViewModel() {
                 role = MessageRole.ASSISTANT,
                 content = "",
                 status = MessageStatus.SENDING,
-                thinking = null
+                thinking = null,
+                provider = ProviderRegistry.currentProviderId(context),
+                modelId = selectedModelCliId.value
             )
             updateConvMessages(convId) { it + initialAssistantMsg }
 

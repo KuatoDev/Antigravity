@@ -64,8 +64,10 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
+import id.vern.antigravity.oauth.GeminiApiKeyEntry
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.service.AgyModelsService
+import id.vern.antigravity.service.GeminiModelProbeService
 import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.RuleItem
@@ -399,7 +401,12 @@ fun MainSettingsPage(
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val userName by viewModel.userName.collectAsStateWithLifecycle()
     val userPicture by viewModel.userPicture.collectAsStateWithLifecycle()
+    val activeGeminiKeyName by viewModel.activeGeminiKeyName.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshActiveGeminiKeyName(context)
+    }
 
     Column(
         modifier = Modifier
@@ -450,6 +457,21 @@ fun MainSettingsPage(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Explicit local value: delegated state cannot be smart-cast.
+        val isKeyMode = AuthModeStore.isGeminiKeyMode(context)
+        val keyName = activeGeminiKeyName
+        val hasKeyProfile = isKeyMode && keyName != null
+        val profileTitle = when {
+            userEmail != null -> userName.ifBlank { stringResource(R.string.account_google_user_fallback) }
+            isKeyMode && keyName != null -> keyName
+            else -> stringResource(R.string.account_sign_in_title)
+        }
+        val profileSubtitle = when {
+            userEmail != null -> stringResource(R.string.status_authenticated)
+            hasKeyProfile -> stringResource(R.string.auth_mode_gemini_key)
+            else -> stringResource(R.string.account_tap_to_sign_in)
+        }
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -465,7 +487,7 @@ fun MainSettingsPage(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(if (userEmail != null) AntigravityBlue.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant),
+                    .background(if (userEmail != null || hasKeyProfile) AntigravityBlue.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
                 if (!userPicture.isNullOrBlank()) {
@@ -475,9 +497,9 @@ fun MainSettingsPage(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (userEmail != null) {
+                } else if (userEmail != null || hasKeyProfile) {
                     Text(
-                        text = (userName.takeIf { it.isNotBlank() } ?: "U").take(1).uppercase(),
+                        text = ((if (userEmail != null) userName else keyName)?.takeIf { it.isNotBlank() } ?: "U").take(1).uppercase(),
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         color = AntigravityBlue
@@ -496,7 +518,7 @@ fun MainSettingsPage(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (userEmail != null) userName.ifBlank { stringResource(R.string.account_google_user_fallback) } else stringResource(R.string.account_sign_in_title),
+                    text = profileTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -504,7 +526,7 @@ fun MainSettingsPage(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_tap_to_sign_in),
+                    text = profileSubtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -514,7 +536,7 @@ fun MainSettingsPage(
 
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = if (userEmail != null) stringResource(R.string.account_title) else stringResource(R.string.account_btn_sign_in),
+                contentDescription = if (userEmail != null || hasKeyProfile) stringResource(R.string.account_title) else stringResource(R.string.account_btn_sign_in),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.size(20.dp)
             )
@@ -3756,8 +3778,16 @@ fun AccountSettingsPage(
     val scrollState = rememberScrollState()
     val token: String? = remember(userEmail) { OAuthManager.getAccessToken(context) }
     var authMode by remember { mutableStateOf(AuthModeStore.getMode(context)) }
-    var savedGeminiKey by remember { mutableStateOf(AuthModeStore.getGeminiApiKey(context)) }
+    var geminiKeys by remember { mutableStateOf(AuthModeStore.getGeminiKeys(context)) }
+    var activeGeminiKeyId by remember { mutableStateOf(AuthModeStore.getActiveGeminiKeyEntry(context)?.id) }
+    var geminiKeyNameInput by remember { mutableStateOf("") }
     var geminiKeyInput by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<GeminiApiKeyEntry?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    val refreshGeminiKeys = {
+        geminiKeys = AuthModeStore.getGeminiKeys(context)
+        activeGeminiKeyId = AuthModeStore.getActiveGeminiKeyEntry(context)?.id
+    }
     var oauthRiskAcknowledged by remember(authMode) { mutableStateOf(AuthModeStore.isOAuthRiskAcknowledged(context)) }
     var showOAuthRiskDialog by remember { mutableStateOf(false) }
     var pendingOAuthSwitch by remember { mutableStateOf(false) }
@@ -4211,19 +4241,102 @@ fun AccountSettingsPage(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = if (savedGeminiKey.isNotBlank()) {
-                                stringResource(
-                                    R.string.auth_mode_key_saved,
-                                    stringResource(R.string.auth_mode_key_masked, savedGeminiKey.takeLast(4))
-                                )
-                            } else {
+                            text = stringResource(R.string.gemini_keys_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (geminiKeys.isEmpty()) {
                                 stringResource(R.string.auth_mode_key_empty)
+                            } else {
+                                stringResource(R.string.gemini_keys_hint)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        Column(modifier = Modifier.animateContentSize()) {
+                            geminiKeys.forEach { entry ->
+                                val isActive = entry.id == activeGeminiKeyId
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isActive) {
+                                            if (AuthModeStore.setActiveGeminiApiKey(context, entry.id)) {
+                                                refreshGeminiKeys()
+                                                viewModel.onGeminiApiKeyChanged(context)
+                                                Toast.makeText(context, context.getString(R.string.gemini_key_activated_toast, entry.name), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.auth_mode_key_masked, entry.key.takeLast(4)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            text = stringResource(R.string.gemini_key_active),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AntigravityGreen
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        renameTarget = entry
+                                        renameInput = entry.name
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = stringResource(R.string.gemini_key_rename),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        val deleted = AuthModeStore.deleteGeminiApiKey(context, entry.id)
+                                        if (deleted != null) {
+                                            GeminiModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                        }
+                                        refreshGeminiKeys()
+                                        viewModel.onGeminiApiKeyChanged(context)
+                                        Toast.makeText(context, context.getString(R.string.auth_mode_key_deleted_toast), Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.auth_mode_key_delete),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = geminiKeyNameInput,
+                            onValueChange = { geminiKeyNameInput = it },
+                            label = { Text(stringResource(R.string.gemini_key_name_label)) },
+                            placeholder = { Text(stringResource(R.string.gemini_key_name_hint)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedTextField(
                             value = geminiKeyInput,
                             onValueChange = { geminiKeyInput = it },
@@ -4234,42 +4347,58 @@ fun AccountSettingsPage(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Button(
+                            onClick = {
+                                AuthModeStore.addGeminiApiKey(context, geminiKeyNameInput.trim(), geminiKeyInput.trim())
+                                geminiKeyNameInput = ""
+                                geminiKeyInput = ""
+                                refreshGeminiKeys()
+                                viewModel.onGeminiApiKeyChanged(context)
+                                Toast.makeText(context, context.getString(R.string.auth_mode_key_saved_toast), Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = geminiKeyNameInput.isNotBlank() && geminiKeyInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = {
-                                    AuthModeStore.saveGeminiApiKey(context, geminiKeyInput.trim())
-                                    savedGeminiKey = AuthModeStore.getGeminiApiKey(context)
-                                    geminiKeyInput = ""
-                                    viewModel.onGeminiApiKeyChanged(context)
-                                    Toast.makeText(context, context.getString(R.string.auth_mode_key_saved_toast), Toast.LENGTH_SHORT).show()
-                                },
-                                enabled = geminiKeyInput.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(stringResource(R.string.auth_mode_key_save))
-                            }
+                            Text(stringResource(R.string.gemini_key_add))
+                        }
 
-                            if (savedGeminiKey.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        AuthModeStore.clearGeminiApiKey(context)
-                                        savedGeminiKey = AuthModeStore.getGeminiApiKey(context)
-                                        viewModel.onGeminiApiKeyChanged(context)
-                                        Toast.makeText(context, context.getString(R.string.auth_mode_key_deleted_toast), Toast.LENGTH_SHORT).show()
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(stringResource(R.string.auth_mode_key_delete))
+                        val renameEntry = renameTarget
+                        if (renameEntry != null) {
+                            AlertDialog(
+                                onDismissRequest = { renameTarget = null },
+                                title = { Text(stringResource(R.string.gemini_key_rename_title)) },
+                                text = {
+                                    OutlinedTextField(
+                                        value = renameInput,
+                                        onValueChange = { renameInput = it },
+                                        label = { Text(stringResource(R.string.gemini_key_name_label)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            if (AuthModeStore.renameGeminiApiKey(context, renameEntry.id, renameInput.trim())) {
+                                                refreshGeminiKeys()
+                                                viewModel.refreshActiveGeminiKeyName(context)
+                                                Toast.makeText(context, context.getString(R.string.gemini_key_renamed_toast), Toast.LENGTH_SHORT).show()
+                                            }
+                                            renameTarget = null
+                                        },
+                                        enabled = renameInput.isNotBlank()
+                                    ) {
+                                        Text(stringResource(R.string.auth_mode_key_save))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { renameTarget = null }) {
+                                        Text(stringResource(R.string.btn_cancel))
+                                    }
                                 }
-                            }
+                            )
                         }
                     }
                 }

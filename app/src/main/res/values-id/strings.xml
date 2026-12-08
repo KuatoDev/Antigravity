@@ -163,6 +163,17 @@
     <string name="auth_mode_key_empty">Belum ada API key tersimpan. Dapatkan gratis di aistudio.google.com</string>
     <string name="auth_mode_key_saved_toast">Gemini API key tersimpan</string>
     <string name="auth_mode_key_deleted_toast">Gemini API key dihapus</string>
+    <string name="gemini_key_default_name">Key Gemini</string>
+    <string name="gemini_keys_title">Key API Gemini</string>
+    <string name="gemini_keys_hint">Ketuk key untuk mengaktifkannya</string>
+    <string name="gemini_key_name_label">Nama key</string>
+    <string name="gemini_key_name_hint">Beri nama key ini</string>
+    <string name="gemini_key_add">Tambah key</string>
+    <string name="gemini_key_rename">Ubah nama</string>
+    <string name="gemini_key_rename_title">Ubah nama key</string>
+    <string name="gemini_key_active">Aktif</string>
+    <string name="gemini_key_activated_toast">API key diaktifkan: %1$s</string>
+    <string name="gemini_key_renamed_toast">Nama API key diubah</string>
     <string name="auth_mode_oauth_warning_title">Risiko akun ditangguhkan</string>
     <string name="auth_mode_oauth_warning_body">Ketentuan Antigravity melarang akses layanan lewat aplikasi pihak ketiga dengan login Google. Akun Antigravity dan Gemini CLI kamu bisa ditangguhkan atau dihentikan. Gemini API key adalah cara yang didukung untuk memakai aplikasi ini.</string>
     <string name="auth_mode_oauth_warning_switch">Pindah ke Gemini API Key</string>

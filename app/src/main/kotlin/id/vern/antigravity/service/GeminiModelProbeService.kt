@@ -78,8 +78,12 @@ data class ModelProbeSweepState(
 object GeminiModelProbeService {
     private const val TAG = "GeminiModelProbe"
     private const val PREFS_NAME = "gemini_model_probe_prefs"
-    private const val KEY_FINGERPRINT = "probe_key_fingerprint"
-    private const val KEY_VERDICTS_JSON = "probe_verdicts_json"
+    // Verdicts used to live under one fingerprint; they now live in a
+    // map keyed by key fingerprint, so switching keys keeps each key's
+    // own verdicts. The old keys are read once for migration.
+    private const val KEY_FINGERPRINT_LEGACY = "probe_key_fingerprint"
+    private const val KEY_VERDICTS_JSON_LEGACY = "probe_verdicts_json"
+    private const val KEY_VERDICTS_BY_KEY_JSON = "probe_verdicts_by_key_json"
     private const val GENERATE_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
     private const val PROBE_DELAY_MS = 1200L
     private const val UNKNOWN_RETRY_AFTER_MS = 60L * 60L * 1000L
@@ -97,25 +101,17 @@ object GeminiModelProbeService {
     }
 
     private fun readEntries(context: Context): MutableMap<String, ProbeEntry> {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
         val entries = mutableMapOf<String, ProbeEntry>()
         if (apiKey.isEmpty()) return entries
         val fingerprint = keyFingerprint(apiKey)
-        val storedFingerprint = prefs.getString(KEY_FINGERPRINT, null)
-        if (storedFingerprint != fingerprint) {
-            prefs.edit()
-                .putString(KEY_FINGERPRINT, fingerprint)
-                .remove(KEY_VERDICTS_JSON)
-                .apply()
-            return entries
-        }
-        val raw = prefs.getString(KEY_VERDICTS_JSON, null) ?: return entries
-        val root = try {
-            JSONObject(raw)
-        } catch (e: Exception) {
-            return entries
-        }
+        val verdictMap = readVerdictMap(context)
+        val root = verdictMap.optJSONObject(fingerprint) ?: return entries
+        parseEntriesObject(root, entries)
+        return entries
+    }
+
+    private fun parseEntriesObject(root: JSONObject, entries: MutableMap<String, ProbeEntry>) {
         val keys = root.keys()
         while (keys.hasNext()) {
             val modelId = keys.next()
@@ -136,10 +132,38 @@ object GeminiModelProbeService {
                 quotaMetric = entry.optString("m").ifBlank { null }
             )
         }
-        return entries
+    }
+
+    // The verdict map: one JSON object keyed by key fingerprint, each
+    // value the model verdicts for that key. Switching keys never
+    // wipes another key's verdicts.
+    private fun readVerdictMap(context: Context): JSONObject {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_VERDICTS_BY_KEY_JSON, null)
+        val map = try {
+            if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        val legacyFingerprint = prefs.getString(KEY_FINGERPRINT_LEGACY, null)
+        val legacyVerdicts = prefs.getString(KEY_VERDICTS_JSON_LEGACY, null)
+        if (!legacyFingerprint.isNullOrBlank() && !legacyVerdicts.isNullOrBlank() && !map.has(legacyFingerprint)) {
+            try {
+                map.put(legacyFingerprint, JSONObject(legacyVerdicts))
+            } catch (e: Exception) {
+            }
+            prefs.edit()
+                .remove(KEY_FINGERPRINT_LEGACY)
+                .remove(KEY_VERDICTS_JSON_LEGACY)
+                .putString(KEY_VERDICTS_BY_KEY_JSON, map.toString())
+                .apply()
+        }
+        return map
     }
 
     private fun writeEntries(context: Context, entries: Map<String, ProbeEntry>) {
+        val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
+        if (apiKey.isEmpty()) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val root = JSONObject()
         for ((modelId, probeEntry) in entries) {
@@ -154,7 +178,9 @@ object GeminiModelProbeService {
             probeEntry.quotaMetric?.let { entry.put("m", it) }
             root.put(modelId, entry)
         }
-        prefs.edit().putString(KEY_VERDICTS_JSON, root.toString()).apply()
+        val map = readVerdictMap(context)
+        map.put(keyFingerprint(apiKey), root)
+        prefs.edit().putString(KEY_VERDICTS_BY_KEY_JSON, map.toString()).apply()
     }
 
     fun getEntries(context: Context): Map<String, ProbeEntry> {
@@ -165,12 +191,27 @@ object GeminiModelProbeService {
         return readEntries(context)[modelId]
     }
 
+    // Clears only the active key's verdicts; other keys keep theirs.
     fun clearVerdicts(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_FINGERPRINT)
-            .remove(KEY_VERDICTS_JSON)
-            .apply()
+        val apiKey = AuthModeStore.getGeminiApiKey(context).trim()
+        if (apiKey.isEmpty()) return
+        clearVerdictsForFingerprint(context, keyFingerprint(apiKey))
+    }
+
+    // Drops the verdicts of one key value, e.g. when that key is
+    // deleted from the ring. The value itself is never logged.
+    fun clearVerdictsForKey(context: Context, apiKey: String) {
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) return
+        clearVerdictsForFingerprint(context, keyFingerprint(trimmed))
+    }
+
+    private fun clearVerdictsForFingerprint(context: Context, fingerprint: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val map = readVerdictMap(context)
+        if (!map.has(fingerprint)) return
+        map.remove(fingerprint)
+        prefs.edit().putString(KEY_VERDICTS_BY_KEY_JSON, map.toString()).apply()
     }
 
     suspend fun probeModel(context: Context, modelId: String): ProbeEntry = withContext(Dispatchers.IO) {
@@ -179,7 +220,7 @@ object GeminiModelProbeService {
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
         entries[modelId] = entry
         writeEntries(context, entries)
-        logProbeOutcome(modelId, outcome)
+        logProbeOutcome(context, modelId, outcome)
         entry
     }
 
@@ -203,7 +244,7 @@ object GeminiModelProbeService {
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
         entries[modelId] = entry
         writeEntries(context, entries)
-        logProbeOutcome(modelId, outcome)
+        logProbeOutcome(context, modelId, outcome)
         entry
     }
 
@@ -224,7 +265,7 @@ object GeminiModelProbeService {
         val entry = entryFromOutcome(outcome, System.currentTimeMillis())
         entries[modelId] = entry
         writeEntries(context, entries)
-        logProbeOutcome(modelId, outcome)
+        logProbeOutcome(context, modelId, outcome)
         entry
     }
 
@@ -426,10 +467,13 @@ object GeminiModelProbeService {
     // well as logcat: model ID, verdict, HTTP code, and the failure
     // reason. Failures go to AppLogger.e so they stand out; every
     // other outcome is AppLogger.d.
-    private fun logProbeOutcome(modelId: String, outcome: ProbeOutcome) {
+    private fun logProbeOutcome(context: Context, modelId: String, outcome: ProbeOutcome) {
         val failed = outcome.verdict == ModelChatVerdict.UNKNOWN && outcome.httpCode != 429
+        val keyTag = AuthModeStore.getGeminiApiKey(context).trim().let {
+            if (it.isEmpty()) "no-key" else keyFingerprint(it).take(8)
+        }
         val line = buildString {
-            append("Probe $modelId: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
+            append("Probe $modelId [key $keyTag]: ${outcome.verdict} (HTTP ${outcome.httpCode ?: "?"})")
             outcome.reason?.let { append(" - $it") }
             outcome.retrySeconds?.let { append(", retry in ${it}s") }
         }
@@ -526,7 +570,8 @@ object GeminiModelProbeService {
         var backoffRounds = 0
         var pending = computePending(System.currentTimeMillis())
         total = pending.size
-        AppLogger.d(TAG, "Probe sweep started: $total models due${if (forceReprobeUnknown) " (forced re-probe of failed checks)" else ""}")
+        val sweepKey = AuthModeStore.getGeminiApiKey(context).trim().let { if (it.isEmpty()) "no-key" else keyFingerprint(it).take(8) }
+        AppLogger.d(TAG, "Probe sweep started [key $sweepKey]: $total models due${if (forceReprobeUnknown) " (forced re-probe of failed checks)" else ""}")
         onProgress(0, total, null, false)
         while (pending.isNotEmpty()) {
             var backedOff = false
@@ -540,7 +585,7 @@ object GeminiModelProbeService {
                 entries[model.cliId] = entryFromOutcome(outcome, System.currentTimeMillis())
                 writeEntries(context, entries)
                 onVerdict(model.cliId, outcome.verdict)
-                logProbeOutcome(model.cliId, outcome)
+                logProbeOutcome(context, model.cliId, outcome)
                 checked++
                 if (outcome.httpCode == 429 && outcome.projectLevelThrottled) {
                     consecutiveProject429++
@@ -576,7 +621,7 @@ object GeminiModelProbeService {
             delay(backoffDelayMs)
             pending = computePending(System.currentTimeMillis())
         }
-        AppLogger.d(TAG, "Probe sweep finished: $checked of $total checked")
+        AppLogger.d(TAG, "Probe sweep finished [key $sweepKey]: $checked of $total checked")
         onProgress(checked, total, null, false)
     }
 }
