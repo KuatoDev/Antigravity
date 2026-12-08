@@ -15,12 +15,25 @@ import android.content.Context
 // LD_PRELOAD must be SET on the Claude path only: EngineExecutor
 // removes it at every agy spawn site, and that removal stays the
 // default for providers whose envOverrides do not set it.
+//
+// A provider is not just a key value. Claude can also run against
+// OpenRouter instead of Anthropic directly (OpenRouter Claude Code
+// guide, verified 8 Dec 2026): ANTHROPIC_BASE_URL points at
+// https://openrouter.ai/api (no /v1), the OpenRouter key goes in
+// ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY is set explicitly empty or
+// the CLI falls back to Anthropic, and the model comes from
+// ANTHROPIC_DEFAULT_OPUS/SONNET/HAIKU_MODEL. baseUrl carries the
+// endpoint override; keyEnvVar names the env var the ring's key value
+// is written to at spawn, so an OpenRouter key becomes a provider
+// entry under the Claude core without a new storage shape.
 data class ProviderInfo(
     val id: String,
     val core: String,
     val authMode: AuthMode,
     val binaryPath: String? = null,
     val loaderArgs: List<String> = emptyList(),
+    val baseUrl: String? = null,
+    val keyEnvVar: String? = null,
     val envOverrides: Map<String, String> = emptyMap()
 )
 
