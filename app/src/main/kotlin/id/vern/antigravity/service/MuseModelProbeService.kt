@@ -186,7 +186,7 @@ object MuseModelProbeService {
         val outcome = ProbeOutcome(
             verdict = ModelChatVerdict.UNKNOWN,
             httpCode = 503,
-            retrySeconds = parseRetryDelaySeconds(errBody),
+            retrySeconds = parseRetryDelaySeconds(null, errBody),
             reason = httpErrorReason(errBody, 503)
         )
         val entries = readEntries(context)
