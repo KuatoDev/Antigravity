@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
+import id.vern.antigravity.oauth.CoreCapability
 import id.vern.antigravity.oauth.ApiKeyEntry
 import id.vern.antigravity.oauth.KeyKind
 import id.vern.antigravity.oauth.OAuthManager
@@ -412,6 +413,7 @@ fun MainSettingsPage(
     val activeMuseKeyName by viewModel.activeMuseKeyName.collectAsStateWithLifecycle()
     val activeCodexKeyName by viewModel.activeCodexKeyName.collectAsStateWithLifecycle()
     val activeClaudeKeyName by viewModel.activeClaudeKeyName.collectAsStateWithLifecycle()
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     LaunchedEffect(Unit) {
@@ -449,10 +451,14 @@ fun MainSettingsPage(
                 title = stringResource(R.string.settings_menu_models),
                 onClick = { onNavigateTo(SettingsPage.MODELS_AND_USAGE) }
             )
-            SettingsMenuRow(
-                title = stringResource(R.string.settings_menu_customizations),
-                onClick = { onNavigateTo(SettingsPage.CUSTOMIZATIONS) }
-            )
+            // Skills, plugins, rules, and MCP config are agy
+            // customizations; other cores do not read them.
+            if (CoreCapability.AGY_CUSTOMIZATIONS in coreCapabilities) {
+                SettingsMenuRow(
+                    title = stringResource(R.string.settings_menu_customizations),
+                    onClick = { onNavigateTo(SettingsPage.CUSTOMIZATIONS) }
+                )
+            }
             SettingsMenuRow(
                 title = stringResource(R.string.settings_menu_developer_system),
                 onClick = { onNavigateTo(SettingsPage.DEVELOPER) }
@@ -1050,6 +1056,8 @@ fun GeneralSettingsPage(
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
     val planReviewPolicy by viewModel.planReviewPolicy.collectAsStateWithLifecycle()
     val permissionState by viewModel.permissionState.collectAsStateWithLifecycle()
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val canUseAgyPermissions = CoreCapability.AGY_PERMISSIONS in coreCapabilities
 
     var showSecurityMenu by remember { mutableStateOf(false) }
     var showPlanReviewMenu by remember { mutableStateOf(false) }
@@ -1164,6 +1172,7 @@ fun GeneralSettingsPage(
 
                     Spacer(modifier = Modifier.height(20.dp))
 
+                    if (canUseAgyPermissions) {
                     SettingsSectionTitle(title = stringResource(R.string.settings_section_global_permissions))
                     SettingsCard {
                         Column(modifier = Modifier.padding(14.dp)) {
@@ -1371,6 +1380,7 @@ fun GeneralSettingsPage(
                         }
                     }
 
+                    }
                     Spacer(modifier = Modifier.height(30.dp))
                 }
             }
@@ -1772,7 +1782,8 @@ fun ModelsAndUsageSettingsPage(
     // Probe-gated display covers all key providers: Gemini key
     // mode and the Muse, Codex, and Claude direct-API/CLI
     // providers. OAuth keeps the quota display.
-    val isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isCodexCore(context) || AuthModeStore.isClaudeCore(context)
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val isKeyMode = CoreCapability.OAUTH_QUOTA !in coreCapabilities
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val enableCreditOverages by viewModel.enableCreditOverages.collectAsStateWithLifecycle()
     val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
@@ -5374,6 +5385,9 @@ fun DeveloperSettingsPage(
     val context = LocalContext.current
     val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
     val logs by viewModel.executionLogs.collectAsStateWithLifecycle()
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val canUseUserspace = CoreCapability.USERSPACE_BOOTSTRAP in coreCapabilities
+    val canUseCoreService = CoreCapability.AGY_CORE_SERVICE in coreCapabilities
     val scrollState = rememberScrollState()
 
     Column(
@@ -5393,6 +5407,7 @@ fun DeveloperSettingsPage(
                 .verticalScroll(scrollState)
         ) {
 
+            if (canUseUserspace) {
             SettingsSectionTitle(title = stringResource(R.string.dev_userspace_engine_title))
             SettingsCard {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -5408,6 +5423,7 @@ fun DeveloperSettingsPage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    if (canUseCoreService) {
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                     Spacer(modifier = Modifier.height(12.dp))
@@ -5493,6 +5509,7 @@ fun DeveloperSettingsPage(
                         }
                     }
 
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
 
                     OutlinedButton(
@@ -5507,6 +5524,7 @@ fun DeveloperSettingsPage(
                         Text(text = stringResource(R.string.dev_btn_reinstall_bootstrap))
                     }
 
+                    if (canUseCoreService) {
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                     Spacer(modifier = Modifier.height(12.dp))
@@ -5616,9 +5634,11 @@ fun DeveloperSettingsPage(
                             }
                         }
                     }
+                    }
                 }
             }
 
+            }
             Spacer(modifier = Modifier.height(20.dp))
 
             SettingsSectionTitle(title = stringResource(R.string.dev_terminal_logs_title))

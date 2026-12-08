@@ -58,9 +58,41 @@ enum class KeyKind {
 // OpenRouter key with a google/gemini-... model override. An
 // OpenRouter key plugs into Claude Code and into Codex as a custom
 // provider, since OpenRouter speaks the OpenAI-compatible protocol.
+// One feature surface a core can actually back. The UI reads
+// this set instead of scattered core-id checks: a core only
+// shows or enables what it supports (Phase 5, Vern 8 Dec 2026:
+// "sesuaikan semua fitur yg ada di aplikasi sesuai dengan core
+// yang dipakai"). Muse is direct-API chat-only, so its set is
+// empty — no terminal, no file workspace, no attachments, no
+// mentions or slash menu. Codex and Claude are file-capable CLI
+// cores with their own config, but neither backs agy's
+// skills/plugins/marketplace, its CLI slash commands, its
+// permission presets, or its core service. Attachments are
+// staged only on the agy turn path today, so only agy lists
+// ATTACHMENTS; offering the attach button on another core would
+// silently drop the files. Terminal Logs is app logging, not a
+// core feature, and is deliberately not a capability: it stays
+// visible for every core.
+enum class CoreCapability {
+    TERMINAL,
+    SHELL_COMMANDS,
+    FILE_WORKSPACE,
+    ATTACHMENTS,
+    MENTIONS,
+    SLASH_COMMANDS,
+    AGY_CUSTOMIZATIONS,
+    AGY_PERMISSIONS,
+    AGENT_OVERVIEW,
+    AGY_AGENT_ACTIVITY,
+    OAUTH_QUOTA,
+    AGY_CORE_SERVICE,
+    USERSPACE_BOOTSTRAP
+}
+
 data class CoreInfo(
     val id: String,
-    val supportedKeyKinds: List<KeyKind>
+    val supportedKeyKinds: List<KeyKind>,
+    val capabilities: Set<CoreCapability> = emptySet()
 )
 
 object ProviderRegistry {
@@ -100,10 +132,35 @@ object ProviderRegistry {
     const val CORE_CODEX = "codex"
     const val CORE_MUSE = "muse"
 
+    // The file-capable CLI cores share one capability shape: a
+    // workspace they can read and edit, the app terminal and
+    // shell commands in that workspace, file mentions, the
+    // agent overview panel, and the userspace bootstrap the
+    // terminal (and, for Claude, the loader) runs on.
+    private val fileCoreCapabilities: Set<CoreCapability> = setOf(
+        CoreCapability.TERMINAL,
+        CoreCapability.SHELL_COMMANDS,
+        CoreCapability.FILE_WORKSPACE,
+        CoreCapability.MENTIONS,
+        CoreCapability.AGENT_OVERVIEW,
+        CoreCapability.USERSPACE_BOOTSTRAP
+    )
+
     val cores: List<CoreInfo> = listOf(
-        CoreInfo(CORE_AGY, listOf(KeyKind.GEMINI_API_KEY)),
-        CoreInfo(CORE_CLAUDE, listOf(KeyKind.ANTHROPIC_API_KEY, KeyKind.OPENROUTER_API_KEY)),
-        CoreInfo(CORE_CODEX, listOf(KeyKind.OPENAI_API_KEY, KeyKind.OPENROUTER_API_KEY)),
+        CoreInfo(
+            CORE_AGY,
+            listOf(KeyKind.GEMINI_API_KEY),
+            fileCoreCapabilities + setOf(
+                CoreCapability.ATTACHMENTS,
+                CoreCapability.SLASH_COMMANDS,
+                CoreCapability.AGY_CUSTOMIZATIONS,
+                CoreCapability.AGY_PERMISSIONS,
+                CoreCapability.AGY_CORE_SERVICE,
+                CoreCapability.AGY_AGENT_ACTIVITY
+            )
+        ),
+        CoreInfo(CORE_CLAUDE, listOf(KeyKind.ANTHROPIC_API_KEY, KeyKind.OPENROUTER_API_KEY), fileCoreCapabilities),
+        CoreInfo(CORE_CODEX, listOf(KeyKind.OPENAI_API_KEY, KeyKind.OPENROUTER_API_KEY), fileCoreCapabilities),
         CoreInfo(CORE_MUSE, listOf(KeyKind.MODEL_API_KEY))
     )
 
@@ -118,6 +175,29 @@ object ProviderRegistry {
 
     fun compatibleKeys(keys: List<ApiKeyEntry>, coreId: String): List<ApiKeyEntry> =
         keys.filter { isKeyCompatible(it.kind, coreId) }
+
+    fun capabilities(coreId: String): Set<CoreCapability> =
+        coreInfo(coreId)?.capabilities ?: emptySet()
+
+    fun hasCapability(coreId: String, capability: CoreCapability): Boolean =
+        capability in capabilities(coreId)
+
+    // The active core's capabilities, with the one provider-level
+    // split: Google account quota exists only on the agy core in
+    // OAuth mode. Gemini-key mode and every other core read
+    // availability from their probe instead.
+    fun currentCapabilities(context: Context): Set<CoreCapability> {
+        val coreId = AuthModeStore.getActiveCore(context)
+        val base = capabilities(coreId)
+        return if (coreId == CORE_AGY && AuthModeStore.getMode(context) == AuthMode.ANTIGRAVITY) {
+            base + CoreCapability.OAUTH_QUOTA
+        } else {
+            base
+        }
+    }
+
+    fun hasCurrentCapability(context: Context, capability: CoreCapability): Boolean =
+        capability in currentCapabilities(context)
 
     fun forAuthMode(mode: AuthMode): ProviderInfo =
         providers.firstOrNull { it.authMode == mode } ?: GEMINI

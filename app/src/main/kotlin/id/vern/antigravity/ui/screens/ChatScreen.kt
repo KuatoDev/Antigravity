@@ -140,6 +140,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.vern.antigravity.R
 import id.vern.antigravity.oauth.AuthModeStore
+import id.vern.antigravity.oauth.CoreCapability
 import id.vern.antigravity.ui.components.ChatBubble
 import id.vern.antigravity.ui.components.ChatInputBar
 import id.vern.antigravity.ui.components.GoogleSignInDialog
@@ -203,6 +204,14 @@ fun ChatScreen(
     val themePreset by viewModel.themePreset.collectAsStateWithLifecycle()
     val pendingInputText by viewModel.pendingInputText.collectAsStateWithLifecycle()
     val securityPreset by viewModel.securityPreset.collectAsStateWithLifecycle()
+    // Per-core feature gating (Phase 5): every surface below
+    // reads this set, so switching cores reshapes the UI at once.
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val canUseWorkspace = CoreCapability.FILE_WORKSPACE in coreCapabilities
+    val canUseTerminal = CoreCapability.TERMINAL in coreCapabilities
+    val canUseAgentPanel = CoreCapability.AGENT_OVERVIEW in coreCapabilities
+    val canUseCustomizations = CoreCapability.AGY_CUSTOMIZATIONS in coreCapabilities
+    val canUseCoreService = CoreCapability.AGY_CORE_SERVICE in coreCapabilities
 
     var showMenuDropdown by rememberSaveable { mutableStateOf(false) }
     var showRenameDialog by rememberSaveable { mutableStateOf(false) }
@@ -219,7 +228,9 @@ fun ChatScreen(
     val terminalReq by viewModel.openTerminalRequest.collectAsStateWithLifecycle()
 
     val handleOpenFile: (String) -> Unit = { path ->
-        if (onOpenRightPanelTab != null) {
+        if (!canUseWorkspace) {
+            // Chat-only core: no file workspace to open into.
+        } else if (onOpenRightPanelTab != null) {
             onOpenRightPanelTab(3, path)
         } else {
             fileToOpenInEditor = path
@@ -253,7 +264,7 @@ fun ChatScreen(
     }
 
     LaunchedEffect(terminalReq) {
-        if (terminalReq != null) {
+        if (terminalReq != null && canUseTerminal) {
             showSettingsBottomSheet = false
             showSkillsDialog = false
             showPluginsDialog = false
@@ -264,12 +275,16 @@ fun ChatScreen(
                 showDetailsBottomSheet = true
             }
             viewModel.consumeOpenTerminalRequest()
+        } else if (terminalReq != null) {
+            viewModel.consumeOpenTerminalRequest()
         }
     }
 
     LaunchedEffect(Unit) {
         viewModel.refreshCliSlashCommands(context)
-        viewModel.checkForCoreEngineUpdate(context)
+        if (canUseCoreService) {
+            viewModel.checkForCoreEngineUpdate(context)
+        }
         viewModel.checkForOtaUpdates(context)
     }
 
@@ -765,6 +780,7 @@ fun ChatScreen(
                             }
                         }
 
+                        if (canUseWorkspace) {
                         item {
                             Spacer(modifier = Modifier.height(14.dp))
                         }
@@ -1075,6 +1091,7 @@ fun ChatScreen(
                     }
                 }
 
+                        }
                         item {
                             Spacer(modifier = Modifier.height(14.dp))
                         }
@@ -1264,7 +1281,7 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_sign_in_title),
+                                    text = if (userEmail != null) userName.ifBlank { "Google User" } else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isCodexCore(context)) stringResource(R.string.auth_mode_codex) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_sign_in_title),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -1273,7 +1290,7 @@ fun ChatScreen(
                                 // UI-R13: in Gemini API key mode there is no Google
                                 // sign-in to invite the user to. Same for the
                                 // key-based Muse and Claude cores.
-                                if (!(userEmail == null && (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)))) {
+                                if (!(userEmail == null && (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context) || AuthModeStore.isCodexCore(context)))) {
                                     Text(
                                         text = if (userEmail != null) stringResource(R.string.status_authenticated) else stringResource(R.string.account_tap_to_sign_in),
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
@@ -1283,7 +1300,7 @@ fun ChatScreen(
                             }
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_btn_sign_in),
+                                contentDescription = if (userEmail != null) stringResource(R.string.status_authenticated) else if (AuthModeStore.isMuseCore(context)) stringResource(R.string.auth_mode_muse) else if (AuthModeStore.isClaudeCore(context)) stringResource(R.string.auth_mode_claude) else if (AuthModeStore.isCodexCore(context)) stringResource(R.string.auth_mode_codex) else if (AuthModeStore.isGeminiKeyMode(context)) stringResource(R.string.auth_mode_gemini_key) else stringResource(R.string.account_btn_sign_in),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1412,7 +1429,7 @@ fun ChatScreen(
                 )
 
                 val currentProject = projectList.firstOrNull { it.absolutePath == currentWorkspace }
-                if (currentProject != null) {
+                if (canUseWorkspace && currentProject != null) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.menu_delete_project, currentProject.name), color = AntigravityRed) },
                         leadingIcon = {
@@ -1485,7 +1502,7 @@ fun ChatScreen(
                             )
 
                             AnimatedVisibility(
-                                visible = coreState.isUpdateAvailable,
+                                visible = canUseCoreService && coreState.isUpdateAvailable,
                                 enter = fadeIn() + scaleIn(),
                                 exit = fadeOut() + scaleOut()
                             ) {
@@ -1530,6 +1547,7 @@ fun ChatScreen(
                                 conversationActionsMenu()
                             }
 
+                            if (canUseAgentPanel) {
                             IconButton(
                                 onClick = {
                                     if (onToggleRightPanel != null) {
@@ -1544,6 +1562,7 @@ fun ChatScreen(
                                 SidePanelIcon(
                                     tint = if (isPanelHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
                             }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f))
@@ -1585,7 +1604,7 @@ fun ChatScreen(
                         },
                         actions = {
                             AnimatedVisibility(
-                                visible = coreState.isUpdateAvailable,
+                                visible = canUseCoreService && coreState.isUpdateAvailable,
                                 enter = fadeIn() + scaleIn(),
                                 exit = fadeOut() + scaleOut()
                             ) {
@@ -1625,6 +1644,7 @@ fun ChatScreen(
                                 conversationActionsMenu()
                             }
 
+                            if (canUseAgentPanel) {
                             IconButton(onClick = {
                                 if (onToggleRightPanel != null) {
                                     onToggleRightPanel()
@@ -1636,6 +1656,7 @@ fun ChatScreen(
                                 SidePanelIcon(
                                     tint = if (isPanelHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
                             }
                         }
                     )
@@ -1710,6 +1731,7 @@ fun ChatScreen(
 
                                     Spacer(modifier = Modifier.height(24.dp))
 
+                                    if (canUseCustomizations) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1744,6 +1766,7 @@ fun ChatScreen(
                                             )
                                         }
                                     }
+                                    }
                                 }
                             }
                         } else {
@@ -1772,7 +1795,7 @@ fun ChatScreen(
                                             verboseThinking = verboseThinking,
                                             onOpenFile = handleOpenFile,
                                             onOpenTerminal = { cmd ->
-                                                viewModel.requestOpenTerminal(cmd)
+                                                if (canUseTerminal) viewModel.requestOpenTerminal(cmd)
                                             },
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
@@ -1794,7 +1817,7 @@ fun ChatScreen(
                                                 verboseThinking = verboseThinking,
                                                 onOpenFile = handleOpenFile,
                                                 onOpenTerminal = { cmd ->
-                                                    viewModel.requestOpenTerminal(cmd)
+                                                    if (canUseTerminal) viewModel.requestOpenTerminal(cmd)
                                                 },
                                                 onUndoPrompt = { userMsgToUndo ->
                                                     viewModel.undoPrompt(context, userMsgToUndo)
@@ -1812,7 +1835,7 @@ fun ChatScreen(
                                             verboseThinking = verboseThinking,
                                             onOpenFile = handleOpenFile,
                                             onOpenTerminal = { cmd ->
-                                                viewModel.requestOpenTerminal(cmd)
+                                                if (canUseTerminal) viewModel.requestOpenTerminal(cmd)
                                             },
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
@@ -1828,7 +1851,7 @@ fun ChatScreen(
                                             verboseThinking = verboseThinking,
                                             onOpenFile = handleOpenFile,
                                             onOpenTerminal = { cmd ->
-                                                viewModel.requestOpenTerminal(cmd)
+                                                if (canUseTerminal) viewModel.requestOpenTerminal(cmd)
                                             },
                                             onUndoPrompt = { userMsg ->
                                                 viewModel.undoPrompt(context, userMsg)
@@ -1888,6 +1911,11 @@ fun ChatScreen(
                     onSlashMenuOpened = { viewModel.refreshCliSlashCommands(context) },
                     securityPreset = securityPreset,
                     onSecurityPresetChange = { preset -> viewModel.setSecurityPreset(context, preset) },
+                    showAttachments = CoreCapability.ATTACHMENTS in coreCapabilities,
+                    showMentionMenu = CoreCapability.MENTIONS in coreCapabilities,
+                    showSlashMenu = CoreCapability.SLASH_COMMANDS in coreCapabilities,
+                    showSecurityPreset = CoreCapability.AGY_PERMISSIONS in coreCapabilities,
+                    showAgentActivity = CoreCapability.AGY_AGENT_ACTIVITY in coreCapabilities,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = if (isWideScreen) 2.dp else 6.dp)
@@ -1904,16 +1932,16 @@ fun ChatScreen(
         ModelSelectorDialog(
             selectedModel = selectedModel,
             selectedThinking = thinkingBudget,
-            userQuotaSummary = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)) null else userQuotaSummary,
-            codeAssistTier = if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context)) null else codeAssistTier,
+            userQuotaSummary = if (CoreCapability.OAUTH_QUOTA in coreCapabilities) userQuotaSummary else null,
+            codeAssistTier = if (CoreCapability.OAUTH_QUOTA in coreCapabilities) codeAssistTier else null,
             cliModels = cliModels,
             probeEntries = modelProbeEntries,
             sweepState = modelProbeSweepState,
-            isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context) || AuthModeStore.isClaudeCore(context),
+            isKeyMode = CoreCapability.OAUTH_QUOTA !in coreCapabilities,
             // Muse or Claude with no key yet has no catalog to pick
             // from: the picker says so instead of showing an empty
             // list.
-            modelsEmptyMessage = if (AuthModeStore.isMuseCore(context) && !AuthModeStore.hasMuseApiKey(context)) stringResource(R.string.muse_not_configured) else if (AuthModeStore.isClaudeCore(context) && !AuthModeStore.hasClaudeApiKey(context)) stringResource(R.string.claude_not_configured) else null,
+            modelsEmptyMessage = if (AuthModeStore.isMuseCore(context) && !AuthModeStore.hasMuseApiKey(context)) stringResource(R.string.muse_not_configured) else if (AuthModeStore.isClaudeCore(context) && !AuthModeStore.hasClaudeApiKey(context)) stringResource(R.string.claude_not_configured) else if (AuthModeStore.isCodexCore(context) && !AuthModeStore.hasCodexApiKey(context)) stringResource(R.string.codex_not_configured) else null,
             formatRetryDuration = { seconds -> viewModel.formatRetryDuration(context, seconds) },
             quotaLabel = { entry -> viewModel.quotaLabel(context, entry) },
             modelsErrorMessage = quotaErrorMessage,
@@ -2094,7 +2122,7 @@ fun ChatScreen(
         )
     }
 
-    if (showDetailsBottomSheet) {
+    if (showDetailsBottomSheet && canUseAgentPanel) {
         AgentDetailsBottomSheet(
             viewModel = viewModel,
             initialTab = detailsBottomSheetTab,
@@ -2140,14 +2168,14 @@ fun ChatScreen(
         )
     }
 
-    if (showSkillsDialog) {
+    if (showSkillsDialog && canUseCustomizations) {
         SkillsManagementDialog(
             viewModel = viewModel,
             onDismiss = { showSkillsDialog = false }
         )
     }
 
-    if (showPluginsDialog) {
+    if (showPluginsDialog && canUseCustomizations) {
         PluginsManagementDialog(
             viewModel = viewModel,
             onDismiss = { showPluginsDialog = false }

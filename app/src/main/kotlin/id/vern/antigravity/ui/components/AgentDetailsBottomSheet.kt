@@ -117,6 +117,7 @@ import id.vern.antigravity.data.ArtifactFileItem
 import id.vern.antigravity.ui.theme.AntigravityBlue
 import id.vern.antigravity.ui.theme.AntigravityGreen
 import id.vern.antigravity.ui.theme.AntigravityRed
+import id.vern.antigravity.oauth.CoreCapability
 import id.vern.antigravity.service.TerminalSessionManager
 import id.vern.antigravity.service.TerminalLine
 import id.vern.antigravity.util.ExternalFileOpener
@@ -212,6 +213,15 @@ fun AgentDetailsPanelContent(
     isDockedPanel: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    // Per-core feature gating (Phase 5): overview sections and
+    // tabs only render for cores that back them.
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val canUseWorkspace = CoreCapability.FILE_WORKSPACE in coreCapabilities
+    val canUseTerminal = CoreCapability.TERMINAL in coreCapabilities
+    val canUseAgentActivity = CoreCapability.AGY_AGENT_ACTIVITY in coreCapabilities
+    val canUseCustomizations = CoreCapability.AGY_CUSTOMIZATIONS in coreCapabilities
+    val canUseAttachments = CoreCapability.ATTACHMENTS in coreCapabilities
+
     val openEditorTabs by viewModel.openEditorTabs.collectAsStateWithLifecycle()
     val activeEditorTabId by viewModel.activeEditorTabId.collectAsStateWithLifecycle()
     val activeEditorTab = openEditorTabs.find { it.id == activeEditorTabId }
@@ -374,6 +384,7 @@ fun AgentDetailsPanelContent(
                             buttonSize = pillBtnSize,
                             onClick = { onSelectTab(0) }
                         )
+                        if (canUseWorkspace) {
                         Spacer(modifier = Modifier.width(pillGap))
                         TabPillButton(
                             selected = selectedTab == 1,
@@ -382,6 +393,8 @@ fun AgentDetailsPanelContent(
                             buttonSize = pillBtnSize,
                             onClick = { onSelectTab(1) }
                         )
+                        }
+                        if (canUseTerminal) {
                         Spacer(modifier = Modifier.width(pillGap))
                         TabPillButton(
                             selected = selectedTab == 2,
@@ -390,6 +403,8 @@ fun AgentDetailsPanelContent(
                             buttonSize = pillBtnSize,
                             onClick = { onSelectTab(2) }
                         )
+                        }
+                        if (canUseWorkspace) {
                         Spacer(modifier = Modifier.width(pillGap))
                         TabPillButton(
                             selected = selectedTab == 3,
@@ -398,6 +413,7 @@ fun AgentDetailsPanelContent(
                             buttonSize = pillBtnSize,
                             onClick = { onSelectTab(3) }
                         )
+                        }
                     }
                 }
 
@@ -437,6 +453,7 @@ fun AgentDetailsPanelContent(
                             .fillMaxSize()
                             .padding(bottom = 16.dp)
                     ) {
+                        if (canUseAgentActivity) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_subagents),
@@ -556,6 +573,7 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
+                        }
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_files_changed),
@@ -633,6 +651,7 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
+                        if (canUseAgentActivity) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_artifacts),
@@ -698,6 +717,8 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
+                        }
+                        if (canUseAttachments) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_uploads),
@@ -757,8 +778,10 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
+                        }
                         val isTerminalRunning = TerminalSessionManager.isRunning.value
                         val totalTasksCount = runningTasks.size + daemonTasks.size + (if (isTerminalRunning) 1 else 0)
+                        if (canUseAgentActivity) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_background_tasks),
@@ -895,6 +918,8 @@ fun AgentDetailsPanelContent(
                             }
                         }
 
+                        }
+                        if (canUseTerminal) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_terminals),
@@ -906,6 +931,8 @@ fun AgentDetailsPanelContent(
                             )
                         }
 
+                        }
+                        if (canUseCustomizations) {
                         item {
                             AccordionHeader(
                                 title = stringResource(R.string.agent_details_skills_used),
@@ -960,6 +987,7 @@ fun AgentDetailsPanelContent(
                     }
                 }
 
+                        }
                 1 -> {
                     val filteredFiles = remember(filesChanged, reviewSearchQuery, reviewFilterType) {
                         filesChanged.filter { file ->

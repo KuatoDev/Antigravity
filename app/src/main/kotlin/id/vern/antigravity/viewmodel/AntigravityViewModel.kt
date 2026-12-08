@@ -87,6 +87,7 @@ import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.OAuthManager
 import id.vern.antigravity.oauth.AccountManager
+import id.vern.antigravity.oauth.CoreCapability
 import id.vern.antigravity.oauth.ProviderRegistry
 import id.vern.antigravity.oauth.StoredAccount
 import id.vern.antigravity.service.CoreServerService
@@ -288,6 +289,17 @@ class AntigravityViewModel : ViewModel() {
     val skipPermissions: StateFlow<Boolean> = settingsPreferencesDelegate.skipPermissions
     val queuedMessagesMode: StateFlow<String> = settingsPreferencesDelegate.queuedMessagesMode
     val securityPreset: StateFlow<String> = settingsPreferencesDelegate.securityPreset
+
+    // The active core's capability set (Phase 5): the single
+    // reactive source the UI gates feature surfaces on. Updated
+    // on load, on auth-mode switch, and on core switch, so the
+    // visible feature set follows the core immediately.
+    private val mutableCoreCapabilities = MutableStateFlow<Set<CoreCapability>>(emptySet())
+    val coreCapabilities: StateFlow<Set<CoreCapability>> = mutableCoreCapabilities.asStateFlow()
+
+    private fun refreshCoreCapabilities(context: Context) {
+        mutableCoreCapabilities.value = ProviderRegistry.currentCapabilities(context)
+    }
     val planReviewPolicy: StateFlow<String> = settingsPreferencesDelegate.planReviewPolicy
     val browserJsPolicy: StateFlow<String> = settingsPreferencesDelegate.browserJsPolicy
     val enableCreditOverages: StateFlow<Boolean> = settingsPreferencesDelegate.enableCreditOverages
@@ -996,6 +1008,7 @@ class AntigravityViewModel : ViewModel() {
         // An agy auth mode implies the agy core: switching back from
         // Muse restores the core together with the mode.
         AuthModeStore.setActiveCore(context, ProviderRegistry.CORE_AGY)
+        refreshCoreCapabilities(context)
         refreshActiveGeminiKeyName(context)
         modelProbeJob?.cancel()
         mutableModelProbeEntries.value = emptyMap()
@@ -1040,6 +1053,7 @@ class AntigravityViewModel : ViewModel() {
     // refreshes instead.
     fun setActiveProviderCore(context: Context, coreId: String) {
         if (!AuthModeStore.setActiveCore(context, coreId)) return
+        refreshCoreCapabilities(context)
         if (coreId == ProviderRegistry.CORE_CLAUDE) {
             modelProbeJob?.cancel()
             mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
@@ -1313,6 +1327,7 @@ class AntigravityViewModel : ViewModel() {
         // reads the conversation-history JSON and scans rules/skills from
         // disk. Run it on Dispatchers.IO; state updates below are all
         // StateFlow writes, which are thread-safe.
+        refreshCoreCapabilities(context)
         viewModelScope.launch(Dispatchers.IO) {
             settingsPreferencesDelegate.loadPreferences(
                 context = context,
@@ -2298,6 +2313,9 @@ class AntigravityViewModel : ViewModel() {
     private var slashRefreshJob: Job? = null
 
     fun refreshCliSlashCommands(context: Context) {
+        // The slash menu is agy CLI commands plus agy skills and
+        // workflows; no other core backs it (Phase 5).
+        if (!ProviderRegistry.hasCurrentCapability(context, CoreCapability.SLASH_COMMANDS)) return
         if (slashRefreshJob?.isActive == true) return
         slashRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2536,6 +2554,30 @@ class AntigravityViewModel : ViewModel() {
 
         val isShellCommand = content.startsWith("!") || content.startsWith("$ ")
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
+        // Capability gate (Phase 5): shell commands run in the app
+        // userspace, which a chat-only core does not have. Refuse
+        // with a clean error instead of executing under a core
+        // whose UI shows no terminal.
+        if (isShellCommand && !ProviderRegistry.hasCurrentCapability(context, CoreCapability.SHELL_COMMANDS)) {
+            appendAssistantError(context, convId, context.getString(R.string.chat_shell_not_supported))
+            return
+        }
+        // Attachments are staged only on the agy turn path; every
+        // other core would silently drop them. Refuse up front
+        // (Muse keeps its own wording below via the same check:
+        // it has no ATTACHMENTS capability either).
+        if (!isShellCommand && currentAttachments.isNotEmpty() &&
+            !ProviderRegistry.hasCurrentCapability(context, CoreCapability.ATTACHMENTS)
+        ) {
+            appendAssistantError(
+                context, convId,
+                context.getString(
+                    if (AuthModeStore.isMuseCore(context)) R.string.muse_attachments_not_supported
+                    else R.string.chat_attachments_not_supported
+                )
+            )
+            return
+        }
         // Muse only: the readiness check is the Muse key, not the
         // Google token or the Gemini key. Without a Muse key the
         // turn cannot start; the account page is opened so the user
@@ -2629,15 +2671,6 @@ class AntigravityViewModel : ViewModel() {
                     return
                 }
             }
-        }
-
-        // Muse only: attachments cannot be inspected by a direct-API
-        // chat model yet (no Files API staging in this phase), so a
-        // turn with files is refused with a clean error instead of
-        // silently dropping them.
-        if (!isShellCommand && AuthModeStore.isMuseCore(context) && currentAttachments.isNotEmpty()) {
-            appendAssistantError(context, convId, context.getString(R.string.muse_attachments_not_supported))
-            return
         }
 
         if (!isShellCommand && AuthModeStore.isMuseCore(context)) {

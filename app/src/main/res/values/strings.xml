@@ -904,6 +904,8 @@
     <string name="muse_key_hint">Enter your Muse API key</string>
     <string name="muse_not_configured">Muse is not configured yet. Add a Muse API key in Settings → Account.</string>
     <string name="muse_api_key_required_error">Error: A Muse API key is required. Add your key in Settings → Account to start chatting.</string>
+    <string name="chat_shell_not_supported">Shell commands need a workspace core. Switch to Antigravity, Codex, or Claude to run them.</string>
+    <string name="chat_attachments_not_supported">This core cannot inspect attachments yet. Send your message without files.</string>
     <string name="muse_attachments_not_supported">Muse is chat-only and cannot inspect attachments yet. Send your message without files.</string>
     <string name="muse_api_key_invalid_error">Error: The Muse API key was rejected. Check the key in Settings → Account.</string>
     <string name="auth_mode_codex">Codex (OpenAI)</string>

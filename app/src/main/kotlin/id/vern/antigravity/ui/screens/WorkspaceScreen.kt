@@ -64,6 +64,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.vern.antigravity.R
 import id.vern.antigravity.oauth.AuthModeStore
+import id.vern.antigravity.oauth.CoreCapability
 import id.vern.antigravity.ui.components.AgentDetailsPanelContent
 import id.vern.antigravity.ui.components.CodeEditor
 import id.vern.antigravity.ui.components.DiffViewer
@@ -132,6 +134,29 @@ fun WorkspaceScreen(
     var openDrawerTrigger by remember { mutableIntStateOf(0) }
     var openSettingsTrigger by remember { mutableIntStateOf(0) }
     var isSettingsSheetOpen by rememberSaveable { mutableStateOf(false) }
+
+    // Per-core feature gating (Phase 5): a chat-only core gets
+    // no rail tools, no right panel, and no tool views.
+    val coreCapabilities by viewModel.coreCapabilities.collectAsStateWithLifecycle()
+    val canUseWorkspace = CoreCapability.FILE_WORKSPACE in coreCapabilities
+    val canUseTerminal = CoreCapability.TERMINAL in coreCapabilities
+    val canUseAgentPanel = CoreCapability.AGENT_OVERVIEW in coreCapabilities
+
+    // Switching to a core without the open surface closes it
+    // instead of leaving a dead panel or tool view on screen.
+    LaunchedEffect(coreCapabilities) {
+        if (!canUseAgentPanel) {
+            isRightPanelOpen = false
+        }
+        val viewAllowed = when (activeView) {
+            ActiveToolView.FILES, ActiveToolView.EDITOR -> canUseWorkspace
+            ActiveToolView.TERMINAL -> canUseTerminal
+            else -> true
+        }
+        if (!viewAllowed) {
+            activeViewOrdinal = ActiveToolView.CHAT.ordinal
+        }
+    }
 
     val openTabs by viewModel.openEditorTabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeEditorTabId.collectAsStateWithLifecycle()
@@ -246,6 +271,7 @@ fun WorkspaceScreen(
                                 }
                             )
 
+                            if (canUseAgentPanel) {
                             WorkspaceRailItem(
                                 selected = !isSettingsSheetOpen && isRightPanelOpen && rightPanelTab == 0,
                                 icon = Icons.AutoMirrored.Filled.Article,
@@ -318,6 +344,7 @@ fun WorkspaceScreen(
                                     }
                                 }
                             )
+                            }
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.18f))
@@ -361,21 +388,28 @@ fun WorkspaceScreen(
                         viewModel = viewModel,
                         onNavigateToSettings = { openSettingsTrigger++ },
                         onNavigateToFiles = {
-                            rightPanelTab = 3
-                            isRightPanelOpen = true
+                            if (canUseWorkspace) {
+                                rightPanelTab = 3
+                                isRightPanelOpen = true
+                            }
                         },
                         onNavigateToEditor = {
-                            rightPanelTab = 3
-                            isRightPanelOpen = true
+                            if (canUseWorkspace) {
+                                rightPanelTab = 3
+                                isRightPanelOpen = true
+                            }
                         },
                         onNavigateToTerminal = {
-                            rightPanelTab = 2
-                            isRightPanelOpen = true
+                            if (canUseTerminal) {
+                                rightPanelTab = 2
+                                isRightPanelOpen = true
+                            }
                         },
                         isWideScreen = true,
                         isRightPanelOpen = isRightPanelOpen,
                         onToggleRightPanel = { isRightPanelOpen = !isRightPanelOpen },
                         onOpenRightPanelTab = { tab, filePath ->
+                            if (!canUseAgentPanel) return@ChatScreen
                             if (!filePath.isNullOrBlank()) {
                                 pendingRightPanelFile = filePath
                             }
@@ -390,7 +424,7 @@ fun WorkspaceScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = isRightPanelOpen,
+                    visible = isRightPanelOpen && canUseAgentPanel,
                     enter = expandHorizontally(
                         animationSpec = tween(durationMillis = 250),
                         expandFrom = Alignment.Start
@@ -450,9 +484,9 @@ fun WorkspaceScreen(
                         ChatScreen(
                             viewModel = viewModel,
                             onNavigateToSettings = { activeViewOrdinal = ActiveToolView.SETTINGS.ordinal },
-                            onNavigateToFiles = { activeViewOrdinal = ActiveToolView.FILES.ordinal },
-                            onNavigateToEditor = { activeViewOrdinal = ActiveToolView.EDITOR.ordinal },
-                            onNavigateToTerminal = { activeViewOrdinal = ActiveToolView.TERMINAL.ordinal }
+                            onNavigateToFiles = { if (canUseWorkspace) activeViewOrdinal = ActiveToolView.FILES.ordinal },
+                            onNavigateToEditor = { if (canUseWorkspace) activeViewOrdinal = ActiveToolView.EDITOR.ordinal },
+                            onNavigateToTerminal = { if (canUseTerminal) activeViewOrdinal = ActiveToolView.TERMINAL.ordinal }
                         )
                     }
 

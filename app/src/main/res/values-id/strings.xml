@@ -904,6 +904,8 @@
     <string name="muse_key_hint">Masukkan Muse API key kamu</string>
     <string name="muse_not_configured">Muse belum dikonfigurasi. Tambah Muse API key di Settings → Account.</string>
     <string name="muse_api_key_required_error">Error: Muse API key diperlukan. Tambah key kamu di Settings → Account untuk mulai chat.</string>
+    <string name="chat_shell_not_supported">Perintah shell butuh core workspace. Pindah ke Antigravity, Codex, atau Claude untuk menjalankannya.</string>
+    <string name="chat_attachments_not_supported">Core ini belum bisa memeriksa lampiran. Kirim pesan tanpa berkas.</string>
     <string name="muse_attachments_not_supported">Muse hanya untuk chat dan belum bisa memeriksa lampiran. Kirim pesan tanpa berkas.</string>
     <string name="muse_api_key_invalid_error">Error: Muse API key ditolak. Periksa key di Settings → Account.</string>
     <string name="auth_mode_codex">Codex (OpenAI)</string>

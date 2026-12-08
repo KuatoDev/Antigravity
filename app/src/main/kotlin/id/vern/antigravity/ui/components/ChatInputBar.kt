@@ -214,6 +214,14 @@ fun ChatInputBar(
     onExternalInputTextConsumed: () -> Unit = {},
     securityPreset: String = "Turbo",
     onSecurityPresetChange: (String) -> Unit = {},
+    // Per-core feature gating (Phase 5): the caller passes the
+    // active core's capabilities; surfaces the core cannot back
+    // are not rendered at all.
+    showAttachments: Boolean = true,
+    showMentionMenu: Boolean = true,
+    showSlashMenu: Boolean = true,
+    showSecurityPreset: Boolean = true,
+    showAgentActivity: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -291,14 +299,14 @@ fun ChatInputBar(
     }
 
     val atIndex = inputText.lastIndexOf('@')
-    val showMentions = atIndex >= 0 &&
+    val showMentions = showMentionMenu && atIndex >= 0 &&
         (atIndex == 0 || inputText[atIndex - 1].isWhitespace()) &&
         !inputText.substring(atIndex + 1).contains(' ') &&
         !inputText.substring(atIndex + 1).contains('\n')
     val atQuery = if (showMentions) inputText.substring(atIndex + 1).lowercase() else ""
 
     val slashIndex = inputText.lastIndexOf('/')
-    val showActions = !showMentions && slashIndex >= 0 &&
+    val showActions = showSlashMenu && !showMentions && slashIndex >= 0 &&
         (slashIndex == 0 || inputText[slashIndex - 1].isWhitespace()) &&
         !inputText.substring(slashIndex + 1).contains(' ') &&
         !inputText.substring(slashIndex + 1).contains('\n')
@@ -563,7 +571,7 @@ fun ChatInputBar(
             }
         }
 
-        AnimatedVisibility(visible = runningSubagents.isNotEmpty()) {
+        AnimatedVisibility(visible = showAgentActivity && runningSubagents.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -652,7 +660,7 @@ fun ChatInputBar(
             }
         }
 
-        AnimatedVisibility(visible = runningTasks.isNotEmpty()) {
+        AnimatedVisibility(visible = showAgentActivity && runningTasks.isNotEmpty()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -968,6 +976,7 @@ fun ChatInputBar(
                     ) {
 
                         val canAddMoreAttachments = attachedFiles.size < 5
+                        if (showAttachments) {
                         Box(
                             modifier = Modifier
                                 .requiredSize(32.dp)
@@ -981,6 +990,7 @@ fun ChatInputBar(
                                 tint = if (canAddMoreAttachments) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
                         }
 
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1036,6 +1046,7 @@ fun ChatInputBar(
 
                         Spacer(modifier = Modifier.weight(1f))
 
+                        if (showSecurityPreset) {
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -1178,6 +1189,7 @@ fun ChatInputBar(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
