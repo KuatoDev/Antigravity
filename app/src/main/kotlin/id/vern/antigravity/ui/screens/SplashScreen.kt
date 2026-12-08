@@ -5,17 +5,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,12 +64,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -85,6 +90,8 @@ import id.vern.antigravity.ui.theme.AntigravityGreen
 import id.vern.antigravity.ui.theme.AntigravityRed
 import id.vern.antigravity.util.PermissionHelper
 import id.vern.antigravity.viewmodel.AntigravityViewModel
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun SplashScreen(
@@ -235,23 +242,27 @@ fun SplashScreen(
         ),
         label = "Dot4"
     )
-    val glowAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.9f,
+    // Splash aurora: same animation spec as the chat pill aurora in
+    // ChatInputBar (AgentCardAurora) — a 10 s linear rotation of the colour
+    // nodes plus a gentle 3.5 s pulse. The old 1600 ms alpha/scale pulse
+    // (0.45-0.9, 1.0-1.12) was a different, much heavier animation.
+    val rotationDegrees by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = 10000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "SplashGlowAlpha"
+        label = "SplashAuroraRotation"
     )
-    val glowScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.12f,
+    val pulseGlow by infiniteTransition.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.05f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "SplashGlowScale"
+        label = "SplashAuroraPulse"
     )
 
     Surface(
@@ -272,35 +283,65 @@ fun SplashScreen(
                     .padding(24.dp)
                     .fillMaxWidth()
             ) {
-                // Animated rainbow glow behind the logo, pulsing like the aurora.
+                // Aurora glow behind the logo, matching the chat pill aurora
+                // in ChatInputBar: the same six colour nodes orbit just inside
+                // the logo edge, with the same 24 dp blur and base alpha, so
+                // the glow hugs the logo the way the aurora hugs the pill.
+                // The old 240 dp radial disc was ~2.5x the 96 dp logo.
                 Box(
-                    modifier = Modifier.size(240.dp),
+                    modifier = Modifier.size(160.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(
+                    val baseAlpha = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) 0.52f else 0.40f
+                    Canvas(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .scale(glowScale)
-                            .alpha(glowAlpha)
-                            .drawBehind {
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color(0xFFFF9D00),
-                                            Color(0xFFFFE600),
-                                            Color(0xFF3DDC84),
-                                            Color(0xFF00BCD4),
-                                            Color(0xFF2962FF),
-                                            Color(0xFFAA00FF),
-                                            Color(0xFFFF4081),
-                                            Color.Transparent
-                                        ),
-                                        center = center,
-                                        radius = size.minDimension / 2f
-                                    )
-                                )
-                            }
-                    )
+                            .matchParentSize()
+                            .then(
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    Modifier.blur(radius = 24.dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        val cx = size.width / 2f
+                        val cy = size.height / 2f
+                        val orbitRadius = 48.dp.toPx() * 0.94f
+                        // The aurora spot radius is 0.95x the pill height
+                        // (min 65 dp); that rule cannot transfer to a 96 dp
+                        // circle — it would rebuild the giant blob. 32 dp
+                        // keeps the visible halo the same absolute thickness
+                        // as the pill's and keeps the six nodes overlapping
+                        // into one continuous ring.
+                        val spotRadius = 32.dp.toPx() * pulseGlow
+                        val glowNodes = listOf(
+                            Pair(Color(0xFF4285F4), 0f),
+                            Pair(Color(0xFF8B5CF6), 60f),
+                            Pair(Color(0xFFEA4335), 120f),
+                            Pair(Color(0xFFFBBC05), 180f),
+                            Pair(Color(0xFF34A853), 240f),
+                            Pair(Color(0xFF24C6DC), 300f)
+                        )
+                        for ((color, angleOffset) in glowNodes) {
+                            val rad = (rotationDegrees + angleOffset) * (Math.PI.toFloat() / 180f)
+                            val px = cx + orbitRadius * cos(rad)
+                            val py = cy + orbitRadius * sin(rad)
+                            val radialBrush = Brush.radialGradient(
+                                colors = listOf(
+                                    color.copy(alpha = (baseAlpha * pulseGlow).coerceIn(0f, 1f)),
+                                    color.copy(alpha = (baseAlpha * 0.45f * pulseGlow).coerceIn(0f, 1f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(px, py),
+                                radius = spotRadius
+                            )
+                            drawCircle(
+                                brush = radialBrush,
+                                radius = spotRadius,
+                                center = Offset(px, py)
+                            )
+                        }
+                    }
                     Image(
                         painter = painterResource(id = R.drawable.splash_logo),
                         contentDescription = stringResource(id = R.string.app_name),
