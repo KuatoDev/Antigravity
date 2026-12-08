@@ -66,8 +66,10 @@ import id.vern.antigravity.oauth.AuthMode
 import id.vern.antigravity.oauth.AuthModeStore
 import id.vern.antigravity.oauth.ApiKeyEntry
 import id.vern.antigravity.oauth.OAuthManager
+import id.vern.antigravity.oauth.ProviderRegistry
 import id.vern.antigravity.service.AgyModelsService
 import id.vern.antigravity.service.GeminiModelProbeService
+import id.vern.antigravity.service.MuseModelProbeService
 import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.ProbeEntry
 import id.vern.antigravity.service.RuleItem
@@ -402,6 +404,7 @@ fun MainSettingsPage(
     val userName by viewModel.userName.collectAsStateWithLifecycle()
     val userPicture by viewModel.userPicture.collectAsStateWithLifecycle()
     val activeGeminiKeyName by viewModel.activeGeminiKeyName.collectAsStateWithLifecycle()
+    val activeMuseKeyName by viewModel.activeMuseKeyName.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
 
     LaunchedEffect(Unit) {
@@ -459,15 +462,19 @@ fun MainSettingsPage(
 
         // Explicit local value: delegated state cannot be smart-cast.
         val isKeyMode = AuthModeStore.isGeminiKeyMode(context)
+        val isMuseMode = AuthModeStore.isMuseCore(context)
         val keyName = activeGeminiKeyName
-        val hasKeyProfile = isKeyMode && keyName != null
+        val museKeyName = activeMuseKeyName
+        val hasKeyProfile = (isKeyMode && keyName != null) || (isMuseMode && museKeyName != null)
         val profileTitle = when {
             userEmail != null -> userName.ifBlank { stringResource(R.string.account_google_user_fallback) }
+            isMuseMode && museKeyName != null -> museKeyName
             isKeyMode && keyName != null -> keyName
             else -> stringResource(R.string.account_sign_in_title)
         }
         val profileSubtitle = when {
             userEmail != null -> stringResource(R.string.status_authenticated)
+            isMuseMode && museKeyName != null -> stringResource(R.string.auth_mode_muse)
             hasKeyProfile -> stringResource(R.string.auth_mode_gemini_key)
             else -> stringResource(R.string.account_tap_to_sign_in)
         }
@@ -1747,7 +1754,10 @@ fun ModelsAndUsageSettingsPage(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
-    val isKeyMode = AuthModeStore.isGeminiKeyMode(context)
+    // Probe-gated display covers both key providers: Gemini key
+    // mode and the Muse direct-API provider. OAuth keeps the quota
+    // display.
+    val isKeyMode = AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)
     val userEmail by viewModel.userEmail.collectAsStateWithLifecycle()
     val enableCreditOverages by viewModel.enableCreditOverages.collectAsStateWithLifecycle()
     val userQuotaSummary by viewModel.userQuotaSummary.collectAsStateWithLifecycle()
@@ -1759,14 +1769,14 @@ fun ModelsAndUsageSettingsPage(
     val modelProbeSweepState by viewModel.modelProbeSweepState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit, userEmail) {
-        if (userEmail != null || AuthModeStore.isGeminiKeyMode(context)) {
+        if (userEmail != null || isKeyMode) {
             viewModel.refreshUserQuota(context)
             viewModel.refreshCliModels(context)
             viewModel.startModelProbeSweep(context)
         }
     }
 
-    if (userEmail == null && !AuthModeStore.isGeminiKeyMode(context)) {
+    if (userEmail == null && !isKeyMode) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3778,10 +3788,19 @@ fun AccountSettingsPage(
     val scrollState = rememberScrollState()
     val token: String? = remember(userEmail) { OAuthManager.getAccessToken(context) }
     var authMode by remember { mutableStateOf(AuthModeStore.getMode(context)) }
+    var activeCore by remember { mutableStateOf(AuthModeStore.getActiveCore(context)) }
     var geminiKeys by remember { mutableStateOf(AuthModeStore.getGeminiKeys(context)) }
     var activeGeminiKeyId by remember { mutableStateOf(AuthModeStore.getActiveGeminiKeyEntry(context)?.id) }
     var geminiKeyNameInput by remember { mutableStateOf("") }
     var geminiKeyInput by remember { mutableStateOf("") }
+    var museKeys by remember { mutableStateOf(AuthModeStore.getMuseKeys(context)) }
+    var activeMuseKeyId by remember { mutableStateOf(AuthModeStore.getActiveMuseKeyEntry(context)?.id) }
+    var museKeyNameInput by remember { mutableStateOf("") }
+    var museKeyInput by remember { mutableStateOf("") }
+    val refreshMuseKeys = {
+        museKeys = AuthModeStore.getMuseKeys(context)
+        activeMuseKeyId = AuthModeStore.getActiveMuseKeyEntry(context)?.id
+    }
     var renameTarget by remember { mutableStateOf<ApiKeyEntry?>(null) }
     var renameInput by remember { mutableStateOf("") }
     val refreshGeminiKeys = {
@@ -3809,7 +3828,7 @@ fun AccountSettingsPage(
                 .weight(1f)
                 .verticalScroll(scrollState)
         ) {
-            if (authMode == AuthMode.ANTIGRAVITY) {
+            if (authMode == AuthMode.ANTIGRAVITY && activeCore == ProviderRegistry.CORE_AGY) {
                 SettingsCard {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4064,7 +4083,7 @@ fun AccountSettingsPage(
                             .padding(vertical = 4.dp)
                     ) {
                         RadioButton(
-                            selected = authMode == AuthMode.ANTIGRAVITY,
+                            selected = authMode == AuthMode.ANTIGRAVITY && activeCore == ProviderRegistry.CORE_AGY,
                             onClick = {
                                 if (authMode != AuthMode.ANTIGRAVITY) {
                                     pendingOAuthSwitch = true
@@ -4095,14 +4114,18 @@ fun AccountSettingsPage(
                             .clickable {
                                 viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
                                 authMode = AuthMode.GEMINI_KEY
+                                activeCore = ProviderRegistry.CORE_AGY
+                                renameTarget = null
                             }
                             .padding(vertical = 4.dp)
                     ) {
                         RadioButton(
-                            selected = authMode == AuthMode.GEMINI_KEY,
+                            selected = authMode == AuthMode.GEMINI_KEY && activeCore == ProviderRegistry.CORE_AGY,
                             onClick = {
                                 viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
                                 authMode = AuthMode.GEMINI_KEY
+                                activeCore = ProviderRegistry.CORE_AGY
+                                renameTarget = null
                             }
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -4119,7 +4142,41 @@ fun AccountSettingsPage(
                         }
                     }
 
-                    if (authMode == AuthMode.ANTIGRAVITY && !oauthRiskAcknowledged) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.setActiveProviderCore(context, ProviderRegistry.CORE_MUSE)
+                                activeCore = ProviderRegistry.CORE_MUSE
+                                renameTarget = null
+                            }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        RadioButton(
+                            selected = activeCore == ProviderRegistry.CORE_MUSE,
+                            onClick = {
+                                viewModel.setActiveProviderCore(context, ProviderRegistry.CORE_MUSE)
+                                activeCore = ProviderRegistry.CORE_MUSE
+                                renameTarget = null
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.auth_mode_muse),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.auth_mode_muse_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (authMode == AuthMode.ANTIGRAVITY && activeCore == ProviderRegistry.CORE_AGY && !oauthRiskAcknowledged) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Box(
                             modifier = Modifier
@@ -4163,6 +4220,8 @@ fun AccountSettingsPage(
                                         onClick = {
                                             viewModel.setAuthMode(context, AuthMode.GEMINI_KEY)
                                             authMode = AuthMode.GEMINI_KEY
+                                            activeCore = ProviderRegistry.CORE_AGY
+                                            renameTarget = null
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
                                         shape = RoundedCornerShape(8.dp),
@@ -4209,6 +4268,8 @@ fun AccountSettingsPage(
                                         if (pendingOAuthSwitch) {
                                             viewModel.setAuthMode(context, AuthMode.ANTIGRAVITY)
                                             authMode = AuthMode.ANTIGRAVITY
+                                            activeCore = ProviderRegistry.CORE_AGY
+                                            renameTarget = null
                                         }
                                         AuthModeStore.setOAuthRiskAcknowledged(context, true)
                                         oauthRiskAcknowledged = true
@@ -4235,7 +4296,7 @@ fun AccountSettingsPage(
                         )
                     }
 
-                    if (authMode == AuthMode.GEMINI_KEY) {
+                    if (authMode == AuthMode.GEMINI_KEY && activeCore == ProviderRegistry.CORE_AGY) {
                         Spacer(modifier = Modifier.height(12.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                         Spacer(modifier = Modifier.height(12.dp))
@@ -4401,10 +4462,177 @@ fun AccountSettingsPage(
                             )
                         }
                     }
+
+                    if (activeCore == ProviderRegistry.CORE_MUSE) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = stringResource(R.string.muse_keys_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (museKeys.isEmpty()) {
+                                stringResource(R.string.muse_key_empty)
+                            } else {
+                                stringResource(R.string.muse_keys_hint)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Column(modifier = Modifier.animateContentSize()) {
+                            museKeys.forEach { entry ->
+                                val isActive = entry.id == activeMuseKeyId
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isActive) {
+                                            if (AuthModeStore.setActiveMuseApiKey(context, entry.id)) {
+                                                refreshMuseKeys()
+                                                viewModel.onMuseApiKeyChanged(context)
+                                                Toast.makeText(context, context.getString(R.string.muse_key_activated_toast, entry.name), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.auth_mode_key_masked, entry.key.takeLast(4)),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            text = stringResource(R.string.muse_key_active),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AntigravityGreen
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        renameTarget = entry
+                                        renameInput = entry.name
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = stringResource(R.string.muse_key_rename),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        val deleted = AuthModeStore.deleteMuseApiKey(context, entry.id)
+                                        if (deleted != null) {
+                                            MuseModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                        }
+                                        refreshMuseKeys()
+                                        viewModel.onMuseApiKeyChanged(context)
+                                        Toast.makeText(context, context.getString(R.string.muse_key_deleted_toast), Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.auth_mode_key_delete),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = museKeyNameInput,
+                            onValueChange = { museKeyNameInput = it },
+                            label = { Text(stringResource(R.string.muse_key_name_label)) },
+                            placeholder = { Text(stringResource(R.string.muse_key_name_hint)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = museKeyInput,
+                            onValueChange = { museKeyInput = it },
+                            label = { Text(stringResource(R.string.muse_key_label)) },
+                            placeholder = { Text(stringResource(R.string.muse_key_hint)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                AuthModeStore.addMuseApiKey(context, museKeyNameInput.trim(), museKeyInput.trim())
+                                museKeyNameInput = ""
+                                museKeyInput = ""
+                                refreshMuseKeys()
+                                viewModel.onMuseApiKeyChanged(context)
+                                Toast.makeText(context, context.getString(R.string.muse_key_saved_toast), Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = museKeyNameInput.isNotBlank() && museKeyInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AntigravityBlue),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.muse_key_add))
+                        }
+
+                        val renameEntry = renameTarget
+                        if (renameEntry != null) {
+                            AlertDialog(
+                                onDismissRequest = { renameTarget = null },
+                                title = { Text(stringResource(R.string.muse_key_rename_title)) },
+                                text = {
+                                    OutlinedTextField(
+                                        value = renameInput,
+                                        onValueChange = { renameInput = it },
+                                        label = { Text(stringResource(R.string.muse_key_name_label)) },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            if (AuthModeStore.renameMuseApiKey(context, renameEntry.id, renameInput.trim())) {
+                                                refreshMuseKeys()
+                                                viewModel.refreshActiveMuseKeyName(context)
+                                                Toast.makeText(context, context.getString(R.string.muse_key_renamed_toast), Toast.LENGTH_SHORT).show()
+                                            }
+                                            renameTarget = null
+                                        },
+                                        enabled = renameInput.isNotBlank()
+                                    ) {
+                                        Text(stringResource(R.string.auth_mode_key_save))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { renameTarget = null }) {
+                                        Text(stringResource(R.string.btn_cancel))
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
-            if (authMode == AuthMode.ANTIGRAVITY && (userEmail != null || accounts.isNotEmpty())) {
+            if (authMode == AuthMode.ANTIGRAVITY && activeCore == ProviderRegistry.CORE_AGY && (userEmail != null || accounts.isNotEmpty())) {
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Text(

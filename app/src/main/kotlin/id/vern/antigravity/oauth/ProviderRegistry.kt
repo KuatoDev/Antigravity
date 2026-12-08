@@ -61,8 +61,11 @@ data class CoreInfo(
 object ProviderRegistry {
     val ANTIGRAVITY = ProviderInfo(id = "antigravity", core = "agy", authMode = AuthMode.ANTIGRAVITY)
     val GEMINI = ProviderInfo(id = "gemini", core = "agy", authMode = AuthMode.GEMINI_KEY)
+    // Muse is a direct-API provider: no CLI binary, no ACP — the
+    // driver calls https://api.meta.ai/v1 with a MODEL_API_KEY.
+    val MUSE = ProviderInfo(id = "muse", core = CORE_MUSE, authMode = AuthMode.MUSE, baseUrl = "https://api.meta.ai/v1", keyEnvVar = "MODEL_API_KEY")
 
-    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI)
+    val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE)
 
     const val CORE_AGY = "agy"
     const val CORE_CLAUDE = "claude"
@@ -91,8 +94,14 @@ object ProviderRegistry {
     fun forAuthMode(mode: AuthMode): ProviderInfo =
         providers.firstOrNull { it.authMode == mode } ?: GEMINI
 
-    fun currentProvider(context: Context): ProviderInfo =
-        forAuthMode(AuthModeStore.getMode(context))
+    // The active core decides the provider: when Muse is active the
+    // provider is Muse regardless of the stored agy auth mode (the
+    // mode is preserved while Muse is active, so switching back to
+    // agy restores it).
+    fun currentProvider(context: Context): ProviderInfo {
+        if (AuthModeStore.getActiveCore(context) == CORE_MUSE) return MUSE
+        return forAuthMode(AuthModeStore.getMode(context))
+    }
 
     fun currentProviderId(context: Context): String = currentProvider(context).id
 }

@@ -222,6 +222,9 @@ fun ModelSelectorDialog(
     formatRetryDuration: ((Long) -> String)? = null,
     quotaLabel: ((ProbeEntry) -> String)? = null,
     modelsErrorMessage: String? = null,
+    // Shown instead of an empty list when the active provider has
+    // no configured key (Muse with no MODEL_API_KEY yet).
+    modelsEmptyMessage: String? = null,
     onRetryLoadModels: (() -> Unit)? = null,
     onModelSelected: (model: String, thinking: String, cliId: String?) -> Unit,
     onDismissRequest: () -> Unit
@@ -365,6 +368,16 @@ fun ModelSelectorDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // A provider with no configured key shows its
+                    // not-configured note instead of an empty list.
+                    if (displayedModels.isEmpty() && !modelsEmptyMessage.isNullOrBlank()) {
+                        Text(
+                            text = modelsEmptyMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    }
                     displayedModels.forEach { model ->
                         key(model.id) {
                         val isSelected = model.id.equals(selectedModel, ignoreCase = true) ||

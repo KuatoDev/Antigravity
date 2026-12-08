@@ -12,7 +12,11 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
 
-enum class AuthMode { ANTIGRAVITY, GEMINI_KEY }
+// MUSE is a registry marker for the Muse direct-API provider only:
+// getMode/setMode store the agy auth mode (OAuth vs Gemini key) and
+// never persist MUSE. Which provider is active comes from the
+// vault's active-core pointer, not from this enum.
+enum class AuthMode { ANTIGRAVITY, GEMINI_KEY, MUSE }
 
 // One key in the shared vault. A key is stored once and plugs into
 // any core that supports its kind (see ProviderRegistry cores): the
@@ -85,10 +89,23 @@ object AuthModeStore {
         return getMode(context) == AuthMode.GEMINI_KEY
     }
 
+    // True when the Muse core is the active provider. The stored agy
+    // auth mode is untouched while Muse is active.
+    fun isMuseCore(context: Context): Boolean {
+        return getActiveCore(context) == ProviderRegistry.CORE_MUSE
+    }
+
     // All keys in the shared vault, for pickers that list them.
     fun getVaultKeys(context: Context): List<ApiKeyEntry> {
-        val defaultName = context.getString(R.string.gemini_key_default_name)
-        return readVault(context).keys.map { if (it.name.isBlank()) it.copy(name = defaultName) else it }
+        return readVault(context).keys.map { entry ->
+            if (entry.name.isBlank()) {
+                val defaultName = context.getString(
+                    if (entry.kind == KeyKind.MODEL_API_KEY) R.string.muse_key_default_name
+                    else R.string.gemini_key_default_name
+                )
+                entry.copy(name = defaultName)
+            } else entry
+        }
     }
 
     // The keys one core can plug in: the shared pool filtered by the
@@ -268,6 +285,45 @@ object AuthModeStore {
 
     fun setActiveGeminiApiKey(context: Context, id: String): Boolean {
         return setActiveKeyForCore(context, ProviderRegistry.CORE_AGY, id)
+    }
+
+    // Muse wrappers: the muse core's view of the shared vault. The
+    // driver reads the muse core's active key through getMuseApiKey;
+    // other cores never see it.
+    fun getMuseKeys(context: Context): List<ApiKeyEntry> {
+        return getCompatibleKeys(context, ProviderRegistry.CORE_MUSE)
+    }
+
+    fun getActiveMuseKeyEntry(context: Context): ApiKeyEntry? {
+        return getActiveKeyForCore(context, ProviderRegistry.CORE_MUSE)
+    }
+
+    fun getActiveMuseKeyName(context: Context): String? {
+        return getActiveMuseKeyEntry(context)?.name
+    }
+
+    fun getMuseApiKey(context: Context): String {
+        return getActiveMuseKeyEntry(context)?.key ?: ""
+    }
+
+    fun addMuseApiKey(context: Context, name: String, key: String): ApiKeyEntry {
+        return addApiKey(context, KeyKind.MODEL_API_KEY, name, key)
+    }
+
+    fun renameMuseApiKey(context: Context, id: String, newName: String): Boolean {
+        return renameApiKey(context, id, newName)
+    }
+
+    fun deleteMuseApiKey(context: Context, id: String): ApiKeyEntry? {
+        return deleteApiKey(context, id)
+    }
+
+    fun setActiveMuseApiKey(context: Context, id: String): Boolean {
+        return setActiveKeyForCore(context, ProviderRegistry.CORE_MUSE, id)
+    }
+
+    fun hasMuseApiKey(context: Context): Boolean {
+        return getMuseApiKey(context).isNotBlank()
     }
 
     fun saveGeminiApiKey(context: Context, key: String) {

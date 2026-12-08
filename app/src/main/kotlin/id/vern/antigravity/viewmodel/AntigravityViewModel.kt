@@ -50,6 +50,10 @@ import id.vern.antigravity.service.CliModel
 import id.vern.antigravity.service.CliSettingsService
 import id.vern.antigravity.service.GeminiApiModelsService
 import id.vern.antigravity.service.GeminiModelProbeService
+import id.vern.antigravity.service.MuseApiService
+import id.vern.antigravity.service.MuseChatResult
+import id.vern.antigravity.service.MuseInputMessage
+import id.vern.antigravity.service.MuseModelProbeService
 import id.vern.antigravity.service.ModelChatVerdict
 import id.vern.antigravity.service.ModelProbeSweepState
 import id.vern.antigravity.service.ProbeEntry
@@ -196,6 +200,8 @@ class AntigravityViewModel : ViewModel() {
         const val KEY_CLI_MODELS_FETCHED_AT = "ag_cli_models_fetched_at"
         const val KEY_GEMINI_MODELS_JSON = "gemini_api_models_json"
         const val KEY_GEMINI_MODELS_FETCHED_AT = "gemini_api_models_fetched_at"
+        const val KEY_MUSE_MODELS_JSON = "muse_api_models_json"
+        const val KEY_MUSE_MODELS_FETCHED_AT = "muse_api_models_fetched_at"
         const val KEY_CLI_SLASH_COMMANDS = "ag_cli_slash_commands"
         const val KEY_CLI_SLASH_VERSION = "ag_cli_slash_version"
         const val KEY_CLI_SLASH_FETCHED_AT = "ag_cli_slash_fetched_at"
@@ -511,6 +517,13 @@ class AntigravityViewModel : ViewModel() {
         mutableActiveGeminiKeyName.value = AuthModeStore.getActiveGeminiKeyName(context)
     }
 
+    private val mutableActiveMuseKeyName = MutableStateFlow<String?>(null)
+    val activeMuseKeyName: StateFlow<String?> = mutableActiveMuseKeyName.asStateFlow()
+
+    fun refreshActiveMuseKeyName(context: Context) {
+        mutableActiveMuseKeyName.value = AuthModeStore.getActiveMuseKeyName(context)
+    }
+
     private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
     val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
 
@@ -519,6 +532,32 @@ class AntigravityViewModel : ViewModel() {
     fun refreshCliModels(context: Context, force: Boolean = false, forceProbe: Boolean = false) {
         viewModelScope.launch {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (AuthModeStore.isMuseCore(context)) {
+                val lastMuseFetch = prefs.getLong(KEY_MUSE_MODELS_FETCHED_AT, 0L)
+                if (!force && System.currentTimeMillis() - lastMuseFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
+                val museResult = MuseApiService.fetchModels(context)
+                if (museResult.models.isNotEmpty()) {
+                    // Muse only: attach the effort variants for these
+                    // base models, so the picker offers the reasoning
+                    // the Responses API accepts (reasoning.effort)
+                    // and the send path can use the exact variant ID.
+                    // The probe keeps the base list: variant IDs are
+                    // not real model IDs on the API.
+                    val catalogWithVariants = museResult.models +
+                        MuseApiService.deriveEffortVariants(museResult.models)
+                    mutableCliModels.value = catalogWithVariants
+                    prefs.edit()
+                        .putString(KEY_MUSE_MODELS_JSON, AgyModelsService.encodeCliModels(catalogWithVariants))
+                        .putLong(KEY_MUSE_MODELS_FETCHED_AT, System.currentTimeMillis())
+                        .apply()
+                    reconcileSelectionWithCatalog(prefs, catalogWithVariants)
+                    mutableModelProbeEntries.value = MuseModelProbeService.getEntries(context)
+                    startModelProbe(context, museResult.models, force = forceProbe)
+                } else {
+                    addLog("Models", "Muse API model fetch failed: ${museResult.error ?: "empty model list"}" + (museResult.detail?.let { " — $it" } ?: ""))
+                }
+                return@launch
+            }
             if (AuthModeStore.isGeminiKeyMode(context)) {
                 val lastGeminiFetch = prefs.getLong(KEY_GEMINI_MODELS_FETCHED_AT, 0L)
                 if (!force && System.currentTimeMillis() - lastGeminiFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
@@ -598,19 +637,21 @@ class AntigravityViewModel : ViewModel() {
     }
 
     private fun startModelProbe(context: Context, models: List<CliModel>, force: Boolean = false) {
-        if (!AuthModeStore.isGeminiKeyMode(context)) return
+        val isMuse = AuthModeStore.isMuseCore(context)
+        if (!isMuse && !AuthModeStore.isGeminiKeyMode(context)) return
         modelProbeJob?.cancel()
+        // Probe entries come from the active provider's service: the
+        // onVerdict handler below reads them through this lambda, so
+        // the same selection-clearing logic serves both providers.
+        val probeEntriesFor: () -> Map<String, ProbeEntry> = if (isMuse) {
+            { MuseModelProbeService.getEntries(context) }
+        } else {
+            { GeminiModelProbeService.getEntries(context) }
+        }
         val launchedJob = viewModelScope.launch {
             mutableModelProbeSweepState.value = ModelProbeSweepState(sweeping = true)
-            GeminiModelProbeService.probeUncachedModels(
-                context,
-                models,
-                // Probe entries are keyed by base IDs: the selection
-                // may hold an effort variant ID, so the hourly
-                // re-probe of the selected model prioritizes its base.
-                prioritizeId = selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) },
-                forceReprobeUnknown = force,
-                onProgress = { checked, total, currentModelId, backoff ->
+            val onProgress: (checked: Int, total: Int, currentModelId: String?, backoff: Boolean) -> Unit =
+                { checked, total, currentModelId, backoff ->
                     mutableModelProbeSweepState.value = ModelProbeSweepState(
                         sweeping = true,
                         checked = checked,
@@ -619,8 +660,8 @@ class AntigravityViewModel : ViewModel() {
                         backoff = backoff
                     )
                 }
-            ) { probedId, verdict ->
-                val entries = GeminiModelProbeService.getEntries(context)
+            val onVerdict: (String, ModelChatVerdict) -> Unit = { probedId, verdict ->
+                val entries = probeEntriesFor()
                 mutableModelProbeEntries.value = entries
                 // The selected model is re-checked once an hour, so a
                 // re-probe that hits its quota must clear the selection
@@ -642,6 +683,29 @@ class AntigravityViewModel : ViewModel() {
                         )
                     }
                 }
+            }
+            // Probe entries are keyed by base IDs: the selection may
+            // hold an effort variant ID, so the hourly re-probe of
+            // the selected model prioritizes its base.
+            val prioritizeId = selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) }
+            if (isMuse) {
+                MuseModelProbeService.probeUncachedModels(
+                    context,
+                    models,
+                    prioritizeId = prioritizeId,
+                    forceReprobeUnknown = force,
+                    onProgress = onProgress,
+                    onVerdict = onVerdict
+                )
+            } else {
+                GeminiModelProbeService.probeUncachedModels(
+                    context,
+                    models,
+                    prioritizeId = prioritizeId,
+                    forceReprobeUnknown = force,
+                    onProgress = onProgress,
+                    onVerdict = onVerdict
+                )
             }
         }
         modelProbeJob = launchedJob
@@ -666,7 +730,7 @@ class AntigravityViewModel : ViewModel() {
     // that skips failed models, so it is cancelled and restarted
     // with the forced retry.
     fun startModelProbeSweep(context: Context, force: Boolean = false) {
-        if (!AuthModeStore.isGeminiKeyMode(context)) return
+        if (!AuthModeStore.isGeminiKeyMode(context) && !AuthModeStore.isMuseCore(context)) return
         if (!force && modelProbeJob?.isActive == true) return
         // Probe base API IDs only: the catalog also carries the ACP
         // effort variants, and variant IDs are not valid Gemini API
@@ -678,6 +742,9 @@ class AntigravityViewModel : ViewModel() {
 
     fun setAuthMode(context: Context, mode: AuthMode) {
         AuthModeStore.setMode(context, mode)
+        // An agy auth mode implies the agy core: switching back from
+        // Muse restores the core together with the mode.
+        AuthModeStore.setActiveCore(context, ProviderRegistry.CORE_AGY)
         refreshActiveGeminiKeyName(context)
         modelProbeJob?.cancel()
         mutableModelProbeEntries.value = emptyMap()
@@ -709,6 +776,48 @@ class AntigravityViewModel : ViewModel() {
         // must not wipe them: load the active key's own verdicts.
         mutableModelProbeEntries.value = GeminiModelProbeService.getEntries(context)
         refreshActiveGeminiKeyName(context)
+        refreshCliModels(context, force = true)
+    }
+
+    // Switches the active provider core. Muse is the first core with
+    // a UI caller: picking it stops the agy core service (it serves
+    // no turn while Muse is active) and refreshes the Muse catalog;
+    // picking agy again restores the stored agy auth mode (unchanged
+    // while Muse was active) through setAuthMode.
+    fun setActiveProviderCore(context: Context, coreId: String) {
+        if (!AuthModeStore.setActiveCore(context, coreId)) return
+        if (coreId == ProviderRegistry.CORE_MUSE) {
+            modelProbeJob?.cancel()
+            mutableModelProbeEntries.value = MuseModelProbeService.getEntries(context)
+            refreshActiveMuseKeyName(context)
+            stopCoreService(context)
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cachedJson = prefs.getString(KEY_MUSE_MODELS_JSON, null)
+            val cachedModels = if (!cachedJson.isNullOrBlank()) {
+                AgyModelsService.decodeCliModels(cachedJson)
+            } else {
+                emptyList()
+            }
+            mutableCliModels.value = cachedModels
+            if (cachedModels.isNotEmpty()) {
+                reconcileSelectionWithCatalog(prefs, cachedModels)
+            }
+            refreshCliModels(context, force = true)
+        } else {
+            setAuthMode(context, AuthModeStore.getMode(context))
+        }
+    }
+
+    // A Muse key changed (added, activated, renamed, deleted): no
+    // CLI settings to rewrite and no core to restart — Muse is
+    // direct-API. Verdicts are stored per key fingerprint, so
+    // switching keys must not wipe them: load the active key's own
+    // verdicts, then refresh the catalog for that key.
+    fun onMuseApiKeyChanged(context: Context) {
+        if (!AuthModeStore.isMuseCore(context)) return
+        modelProbeJob?.cancel()
+        mutableModelProbeEntries.value = MuseModelProbeService.getEntries(context)
+        refreshActiveMuseKeyName(context)
         refreshCliModels(context, force = true)
     }
 
@@ -774,8 +883,10 @@ class AntigravityViewModel : ViewModel() {
         // In Gemini API key mode there is no OAuth quota: fetchQuotaSummary
         // can still return a non-null summary (CLI /usage, local language
         // server), and adopting its OAuth picker models would contaminate
-        // the key-mode catalog. Skip the whole refresh in key mode.
-        if (AuthModeStore.isGeminiKeyMode(context)) return
+        // the key-mode catalog. Skip the whole refresh in key mode. The
+        // Muse provider has no OAuth quota either: its availability is
+        // probe-based, so the same skip applies.
+        if (AuthModeStore.isGeminiKeyMode(context) || AuthModeStore.isMuseCore(context)) return
         viewModelScope.launch {
             mutableIsQuotaLoading.value = true
             mutableQuotaErrorMessage.value = null
@@ -845,7 +956,15 @@ class AntigravityViewModel : ViewModel() {
                 onCliModelsDecoded = { mutableCliModels.value = it },
                 onWorkspaceLoaded = { projectWorkspaceDelegate.setWorkspacePathDirect(it) }
             )
-            if (AuthModeStore.isGeminiKeyMode(context)) {
+            if (AuthModeStore.isMuseCore(context)) {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val museJson = prefs.getString(KEY_MUSE_MODELS_JSON, null)
+                mutableCliModels.value = if (!museJson.isNullOrBlank()) {
+                    AgyModelsService.decodeCliModels(museJson)
+                } else {
+                    emptyList()
+                }
+            } else if (AuthModeStore.isGeminiKeyMode(context)) {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val geminiJson = prefs.getString(KEY_GEMINI_MODELS_JSON, null)
                 mutableCliModels.value = if (!geminiJson.isNullOrBlank()) {
@@ -2033,6 +2152,15 @@ class AntigravityViewModel : ViewModel() {
 
         val isShellCommand = content.startsWith("!") || content.startsWith("$ ")
         addLog("Chat", "User prompt: ${effectiveContent.take(150)}")
+        // Muse only: the readiness check is the Muse key, not the
+        // Google token or the Gemini key. Without a Muse key the
+        // turn cannot start; the account page is opened so the user
+        // can add one.
+        if (!isShellCommand && AuthModeStore.isMuseCore(context) && !AuthModeStore.hasMuseApiKey(context)) {
+            requestOpenApiKeySettings()
+            appendAssistantError(context, convId, context.getString(R.string.muse_api_key_required_error))
+            return
+        }
         if (!isShellCommand && !OAuthManager.hasToken(context) && !AuthModeStore.isGeminiKeyReady(context)) {
             val keyMode = AuthModeStore.isGeminiKeyMode(context)
             if (keyMode) {
@@ -2081,6 +2209,52 @@ class AntigravityViewModel : ViewModel() {
                     val turnConvId = convId
                     viewModelScope.launch {
                         val freshEntry = GeminiModelProbeService.probeModel(context, selectedId)
+                        if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
+                            blockSendForUnusableModel(context, turnConvId)
+                        } else if (freshEntry.httpCode == 429) {
+                            blockSendForQuotaLimit(context, turnConvId, selectedId, freshEntry)
+                        } else if (mutableIsExecuting.value) {
+                            queueMessage(content, currentAttachments)
+                        } else {
+                            executeAiTurn(context, effectiveContent, turnConvId, currentAttachments, autoTitleSeed)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+
+        // Muse only: attachments cannot be inspected by a direct-API
+        // chat model yet (no Files API staging in this phase), so a
+        // turn with files is refused with a clean error instead of
+        // silently dropping them.
+        if (!isShellCommand && AuthModeStore.isMuseCore(context) && currentAttachments.isNotEmpty()) {
+            appendAssistantError(context, convId, context.getString(R.string.muse_attachments_not_supported))
+            return
+        }
+
+        if (!isShellCommand && AuthModeStore.isMuseCore(context)) {
+            // Probe entries are keyed by the base Muse API ID: the
+            // probe calls the Responses API with the base ID, and
+            // quota is per base model. The selection may hold an
+            // effort variant ID (the exact picker ID), so every
+            // probe lookup below maps it back to its base first.
+            val selectedId = selectedModelCliId.value?.let { AgyModelsService.baseIdOf(it) }
+            if (selectedId != null) {
+                val cachedEntry = MuseModelProbeService.getEntry(context, selectedId)
+                if (cachedEntry?.verdict == ModelChatVerdict.NOT_CHAT) {
+                    blockSendForUnusableModel(context, convId)
+                    return
+                }
+                val retryDue = cachedEntry != null && cachedEntry.isRetryDue(System.currentTimeMillis())
+                if (cachedEntry?.httpCode == 429 && !retryDue) {
+                    blockSendForQuotaLimit(context, convId, selectedId, cachedEntry)
+                    return
+                }
+                if (cachedEntry == null || cachedEntry.verdict == ModelChatVerdict.UNKNOWN || retryDue) {
+                    val turnConvId = convId
+                    viewModelScope.launch {
+                        val freshEntry = MuseModelProbeService.probeModel(context, selectedId)
                         if (freshEntry.verdict == ModelChatVerdict.NOT_CHAT) {
                             blockSendForUnusableModel(context, turnConvId)
                         } else if (freshEntry.httpCode == 429) {
@@ -2271,6 +2445,7 @@ class AntigravityViewModel : ViewModel() {
         forgetLiveMessages(convId)
         activeExecutionJobs.remove(convId)?.cancel()
         executingConversations.remove(convId)
+        MuseApiService.cancelStream(convId)
         EngineExecutor.stopAgyProcess(convId)
         if (activeConversationId.value == convId) {
             mutableIsExecuting.value = false
@@ -2301,6 +2476,7 @@ class AntigravityViewModel : ViewModel() {
             nextTurnGeneration(targetConvId)
             activeExecutionJobs.remove(targetConvId)?.cancel()
             executingConversations.remove(targetConvId)
+            MuseApiService.cancelStream(targetConvId)
             EngineExecutor.stopAgyProcess(targetConvId)
             updateConvMessages(targetConvId) { list ->
                 list.map { msg ->
@@ -2315,6 +2491,7 @@ class AntigravityViewModel : ViewModel() {
             }
         } else {
             activeExecutionJobs.keys.toList().forEach { nextTurnGeneration(it) }
+            activeExecutionJobs.keys.toList().forEach { MuseApiService.cancelStream(it) }
             activeExecutionJobs.values.forEach { it.cancel() }
             activeExecutionJobs.clear()
             executingConversations.clear()
@@ -2457,7 +2634,7 @@ class AntigravityViewModel : ViewModel() {
                     val idleMs = System.currentTimeMillis() - turnOutputClock.get()
                     if (idleMs > STALL_WATCHDOG_TIMEOUT_MS && !turnFinished.get() && executingConversations[convId] == true) {
                         addLog("Agent", "Turn stalled: no engine output for ${idleMs / 1000}s; cancelling turn")
-                        EngineExecutor.stopAgyProcess(convId)
+                        if (AuthModeStore.isMuseCore(context)) MuseApiService.cancelStream(convId) else EngineExecutor.stopAgyProcess(convId)
                         updateConvMessages(convId) { list ->
                             list.map { msg ->
                                 if (msg.id == assistantMsgId) {
@@ -2525,6 +2702,13 @@ class AntigravityViewModel : ViewModel() {
                             } else msg
                         }
                     }
+                } else if (AuthModeStore.isMuseCore(context)) {
+                    // Muse only: a direct-API turn, not ACP/print.
+                    // The auto-title seed is not passed: the title
+                    // generator runs the CLI print path, which has no
+                    // Muse model — the seed title (prompt excerpt)
+                    // stands for Muse turns.
+                    runMuseTurn(context, prompt, convId, assistantMsgId, turnStartTime, turnOutputClock, turnFinished)
                 } else {
 
                     val stagedAttachments = mutableListOf<Triple<String, String, String>>()
@@ -3471,6 +3655,176 @@ class AntigravityViewModel : ViewModel() {
         }
         activeExecutionJobs[convId] = job
         job.invokeOnCompletion { ForegroundNotification.endExecution(notification) }
+    }
+
+    // A Muse direct-API turn. Unlike the ACP path there is no agent
+    // loop, no tools, and no file access: the full conversation
+    // history is re-sent as typed Responses input items and the
+    // streamed answer becomes the assistant message. The outer
+    // executeAiTurn job owns the wake lock, the watchdog, the
+    // executing flags, and the finally cleanup; this function only
+    // runs the HTTP turn and finalizes the placeholder message.
+    // Cancellation (user stop, stall watchdog) disconnects the
+    // stream in MuseApiService and surfaces as a
+    // CancellationException, which the outer catch handles exactly
+    // like an ACP turn stop — so this function rethrows it instead
+    // of turning it into an error message.
+    private suspend fun runMuseTurn(
+        context: Context,
+        prompt: String,
+        convId: String,
+        assistantMsgId: String,
+        turnStartTime: Long,
+        turnOutputClock: AtomicLong,
+        turnFinished: AtomicBoolean
+    ) {
+        val rawCliId = selectedModelCliId.value?.trim().orEmpty()
+        val cliId = AgyModelsService.cleanModelId(rawCliId)
+            .takeIf { it.isBlank() || AgyModelsService.isUsableStoredModelId(it) }.orEmpty()
+        // The Responses API knows base IDs only: the selection may
+        // hold an effort variant ID (the exact picker ID), so the
+        // call uses its base, and the effort rides in
+        // reasoning.effort instead.
+        val baseModelId = AgyModelsService.baseIdOf(cliId)
+        val effort = AgyModelsService.effortSuffixOf(cliId)
+            ?: AgyModelsService.normalizeEffort(thinkingBudget.value)
+        addLog("Agent", "Muse turn started: prompt='${prompt.take(120)}', model='${baseModelId.ifEmpty { "default" }}', effort='${effort ?: "default"}'")
+        val history = (conversationLiveMessages[convId] ?: emptyList())
+            .filter { it.id != assistantMsgId }
+            .mapNotNull { msg ->
+                when (msg.role) {
+                    MessageRole.USER -> if (msg.content.isNotBlank()) MuseInputMessage("user", msg.content) else null
+                    MessageRole.ASSISTANT -> if (msg.content.isNotBlank() && msg.status != MessageStatus.ERROR) MuseInputMessage("assistant", msg.content) else null
+                    // System messages carry no user/assistant turn
+                    // content for a chat turn, so they are not sent.
+                    MessageRole.SYSTEM -> null
+                }
+            }
+        val textSb = StringBuilder()
+        try {
+            val result = MuseApiService.streamChat(
+                context = context,
+                modelId = baseModelId,
+                effort = effort,
+                input = history,
+                convId = convId,
+                onDelta = { delta ->
+                    turnOutputClock.set(System.currentTimeMillis())
+                    textSb.append(delta)
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(content = textSb.toString()) else msg
+                        }
+                    }
+                }
+            )
+            turnFinished.set(true)
+            val finalContent = textSb.toString().trim()
+            val elapsedSec = (System.currentTimeMillis() - turnStartTime) / 1000
+            val durText = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
+            when (result) {
+                is MuseChatResult.Success -> {
+                    if (finalContent.isBlank()) {
+                        updateConvMessages(convId) { list ->
+                            list.map { msg ->
+                                if (msg.id == assistantMsgId) {
+                                    msg.copy(status = MessageStatus.ERROR, content = context.getString(R.string.chat_execution_error, "empty response"), thinking = null)
+                                } else msg
+                            }
+                        }
+                        addLog("Muse", "Turn finished with empty response ($durText)", isError = true)
+                        return
+                    }
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.SENT, content = finalContent, thinking = null, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Agent", "Muse turn completed ($durText). Output: ${finalContent.take(150)}")
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = finalContent,
+                            durationText = durText,
+                            isError = false
+                        )
+                    }
+                }
+                is MuseChatResult.HttpError -> {
+                    val errorText = when (result.code) {
+                        429 -> {
+                            val entry = MuseModelProbeService.recordLiveRateLimit(context, baseModelId, result.retrySeconds, result.message)
+                            buildQuotaBlockedMessage(context, baseModelId, entry)
+                        }
+                        503 -> {
+                            MuseModelProbeService.recordLiveUnavailable(context, baseModelId, result.message)
+                            context.getString(R.string.chat_model_unavailable_error, selectedModel.value.ifBlank { baseModelId })
+                        }
+                        401, 403 -> context.getString(R.string.muse_api_key_invalid_error)
+                        else -> context.getString(R.string.chat_execution_error, result.message)
+                    }
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Muse", "Turn failed: HTTP ${result.code} ($durText)", isError = true)
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = errorText,
+                            durationText = durText,
+                            isError = true
+                        )
+                    }
+                }
+                is MuseChatResult.NetworkError -> {
+                    val errorText = context.getString(R.string.chat_execution_error, result.message)
+                    updateConvMessages(convId) { list ->
+                        list.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null, durationText = durText)
+                            } else msg
+                        }
+                    }
+                    addLog("Muse", "Turn failed: ${result.message} ($durText)", isError = true)
+                    if (notifyOnCompletion.value) {
+                        val activeTitle = conversationHistory.value.firstOrNull { it.id == convId }?.title
+                            ?: conversationTitle.value
+                        AgentCompletionNotification.notifyTurnFinished(
+                            context = context.applicationContext,
+                            conversationTitle = activeTitle,
+                            responsePreview = errorText,
+                            durationText = durText,
+                            isError = true
+                        )
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            turnFinished.set(true)
+            val errorText = context.getString(R.string.chat_execution_error, e.message ?: "")
+            updateConvMessages(convId) { list ->
+                list.map { msg ->
+                    if (msg.id == assistantMsgId) {
+                        msg.copy(status = MessageStatus.ERROR, content = errorText, thinking = null)
+                    } else msg
+                }
+            }
+            addLog("Muse", "Turn failed: ${e.message}", isError = true)
+        }
     }
 
     private fun launchContextualAutoTitle(
