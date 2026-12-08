@@ -20,11 +20,15 @@ import java.security.MessageDigest
 // ANTHROPIC_API_KEY, an OpenRouter key to openrouter.ai/api with
 // ANTHROPIC_AUTH_TOKEN (and ANTHROPIC_API_KEY explicitly empty, or
 // the CLI falls back to Anthropic — OpenRouter Claude Code guide,
-// verified 8 Dec 2026). A key's own baseUrl override wins over
-// the kind default; the override is the API root WITHOUT /v1,
-// because the CLI appends /v1/messages itself. modelOverride is
-// the key's pinned model, used only when the picker has no
-// selection. Null when no Claude-compatible key is active.
+// verified 8 Dec 2026), and a Muse key to api.meta.ai with
+// ANTHROPIC_AUTH_TOKEN as a bearer token (Meta Model API docs,
+// verified 8 Dec 2026: the Messages endpoint is Anthropic-
+// compatible, so Muse drives the full Claude Code agent). A key's
+// own baseUrl override wins over the kind default; the override is
+// the API root WITHOUT /v1, because the CLI appends /v1/messages
+// itself. modelOverride is the key's pinned model, used only when
+// the picker has no selection. Null when no Claude-compatible key
+// is active.
 data class ClaudeEndpoint(
     val baseUrl: String,
     val apiKey: String,
@@ -39,7 +43,8 @@ data class ClaudeEndpoint(
 // active key's endpoint at runtime, never from a hardcoded list:
 // Anthropic returns its own models for an Anthropic key,
 // OpenRouter returns its catalog (slugs like google/gemini-...)
-// for an OpenRouter key. Claude has no effort knob, so unlike the
+// for an OpenRouter key, and Meta returns the Muse models for a
+// Muse key. Claude has no effort knob, so unlike the
 // Muse and Codex catalogs there are no effort variants to derive:
 // the catalog is the base IDs as-is, and the probe
 // (ClaudeModelProbeService) classifies them with the same verdict
@@ -53,6 +58,11 @@ object ClaudeApiService {
 
     const val ANTHROPIC_BASE_URL = "https://api.anthropic.com"
     const val OPENROUTER_BASE_URL = "https://openrouter.ai/api"
+    // Meta Model API host for a Muse key in the Claude core: the
+    // CLI appends /v1/messages, so no /v1 suffix here (the Muse
+    // direct provider's base carries /v1 instead, because it calls
+    // /responses and /models under it).
+    const val MUSE_BASE_URL = "https://api.meta.ai"
 
     // Anthropic API version header value (required on every
     // Anthropic API call alongside x-api-key). A protocol
@@ -82,6 +92,19 @@ object ClaudeApiService {
                 providerLabel = "Anthropic",
                 modelOverride = modelOverride
             )
+            KeyKind.MODEL_API_KEY -> ClaudeEndpoint(
+                // The same vault entry may carry a baseUrl override
+                // written for the Muse direct provider, whose base
+                // ends in /v1; the Claude CLI appends /v1/messages
+                // itself, so strip a trailing /v1 or the request
+                // would land on /v1/v1/messages.
+                baseUrl = override?.trimEnd('/')?.removeSuffix("/v1") ?: MUSE_BASE_URL,
+                apiKey = key,
+                kind = entry.kind,
+                keyEnvVar = "ANTHROPIC_AUTH_TOKEN",
+                providerLabel = "Muse",
+                modelOverride = modelOverride
+            )
             else -> null
         }
     }
@@ -107,9 +130,16 @@ object ClaudeApiService {
             var pages = 0
             while (pages < MAX_MODEL_PAGES) {
                 pages++
-                val query = buildString {
-                    append("?limit=1000")
-                    if (!afterId.isNullOrBlank()) append("&after_id=").append(afterId)
+                // Anthropic paginates with limit/after_id; Meta's
+                // OpenAI-compatible list takes no query (same call
+                // the Muse direct provider makes).
+                val query = if (endpoint.kind == KeyKind.MODEL_API_KEY) {
+                    ""
+                } else {
+                    buildString {
+                        append("?limit=1000")
+                        if (!afterId.isNullOrBlank()) append("&after_id=").append(afterId)
+                    }
                 }
                 val conn = URL("${endpoint.baseUrl.trimEnd('/')}$MODELS_PATH$query")
                     .openConnection() as HttpURLConnection
@@ -174,7 +204,7 @@ object ClaudeApiService {
 
     // Auth headers per key kind, shared with the probe service:
     // Anthropic wants x-api-key plus the API version header,
-    // OpenRouter wants a Bearer token.
+    // OpenRouter and Meta want a Bearer token.
     fun applyAuthHeaders(conn: HttpURLConnection, endpoint: ClaudeEndpoint) {
         if (endpoint.kind == KeyKind.ANTHROPIC_API_KEY) {
             conn.setRequestProperty("x-api-key", endpoint.apiKey)

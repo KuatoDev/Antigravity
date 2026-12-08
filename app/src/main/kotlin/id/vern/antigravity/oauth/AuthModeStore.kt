@@ -397,11 +397,13 @@ object AuthModeStore {
     // Claude wrappers: the claude core's view of the shared vault.
     // The driver and the probe service read the claude core's
     // active key through these; other cores never see it. An
-    // Anthropic key and an OpenRouter key are both
+    // Anthropic key, an OpenRouter key, and a Muse key are all
     // Claude-compatible: the driver picks the endpoint and the
-    // env vars from the active key's kind. A raw Gemini key never
-    // plugs in here — Gemini models under Claude go through an
-    // OpenRouter key with a google/gemini-... model.
+    // env vars from the active key's kind. The Muse entry is the
+    // same vault entry the Muse direct provider uses — one key,
+    // plugged into two cores. A raw Gemini key never plugs in
+    // here — Gemini models under Claude go through an OpenRouter
+    // key with a google/gemini-... model.
     fun getClaudeKeys(context: Context): List<ApiKeyEntry> {
         return getCompatibleKeys(context, ProviderRegistry.CORE_CLAUDE)
     }
@@ -419,8 +421,12 @@ object AuthModeStore {
     }
 
     fun addClaudeApiKey(context: Context, kind: KeyKind, name: String, key: String): ApiKeyEntry {
-        require(kind == KeyKind.ANTHROPIC_API_KEY || kind == KeyKind.OPENROUTER_API_KEY) {
-            "Claude keys are Anthropic or OpenRouter only"
+        require(
+            kind == KeyKind.ANTHROPIC_API_KEY ||
+                kind == KeyKind.OPENROUTER_API_KEY ||
+                kind == KeyKind.MODEL_API_KEY
+        ) {
+            "Claude keys are Anthropic, OpenRouter, or Muse only"
         }
         return addApiKey(context, kind, name, key)
     }

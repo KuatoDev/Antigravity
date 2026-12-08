@@ -718,6 +718,20 @@ class AntigravityViewModel : ViewModel() {
         mutableActiveClaudeKeyName.value = AuthModeStore.getActiveClaudeKeyName(context)
     }
 
+    // Claude catalog cache keys, namespaced by the active key's
+    // kind: an Anthropic, OpenRouter, and Muse key each serve a
+    // different catalog from a different endpoint, so one shared
+    // cache would show (and reconcile the selection against) the
+    // previous kind's models after a key switch. The Muse direct
+    // provider keeps its own cache keys, so its catalog never
+    // collides with the Claude-core-with-Muse-key catalog either.
+    private fun claudeModelsCacheKeys(context: Context): Pair<String, String> {
+        val kind = AuthModeStore.getActiveClaudeKeyEntry(context)?.kind
+            ?: return KEY_CLAUDE_MODELS_JSON to KEY_CLAUDE_MODELS_FETCHED_AT
+        val suffix = kind.name.lowercase()
+        return "${KEY_CLAUDE_MODELS_JSON}_$suffix" to "${KEY_CLAUDE_MODELS_FETCHED_AT}_$suffix"
+    }
+
     private val mutableModelProbeSweepState = MutableStateFlow(ModelProbeSweepState())
     val modelProbeSweepState: StateFlow<ModelProbeSweepState> = mutableModelProbeSweepState.asStateFlow()
 
@@ -779,18 +793,20 @@ class AntigravityViewModel : ViewModel() {
                 return@launch
             }
             if (AuthModeStore.isClaudeCore(context)) {
-                val lastClaudeFetch = prefs.getLong(KEY_CLAUDE_MODELS_FETCHED_AT, 0L)
+                val (claudeModelsKey, claudeFetchedKey) = claudeModelsCacheKeys(context)
+                val lastClaudeFetch = prefs.getLong(claudeFetchedKey, 0L)
                 if (!force && System.currentTimeMillis() - lastClaudeFetch < CLI_MODELS_THROTTLE_MS && mutableCliModels.value.isNotEmpty()) return@launch
                 val claudeResult = ClaudeApiService.fetchModels(context)
                 if (claudeResult.models.isNotEmpty()) {
                     // Claude only: no effort variants — Claude Code
                     // has no effort knob, so the catalog is the
-                    // live base IDs as-is (Anthropic IDs or
-                    // OpenRouter slugs, per the active key).
+                    // live base IDs as-is (Anthropic IDs,
+                    // OpenRouter slugs, or Muse IDs, per the
+                    // active key).
                     mutableCliModels.value = claudeResult.models
                     prefs.edit()
-                        .putString(KEY_CLAUDE_MODELS_JSON, AgyModelsService.encodeCliModels(claudeResult.models))
-                        .putLong(KEY_CLAUDE_MODELS_FETCHED_AT, System.currentTimeMillis())
+                        .putString(claudeModelsKey, AgyModelsService.encodeCliModels(claudeResult.models))
+                        .putLong(claudeFetchedKey, System.currentTimeMillis())
                         .apply()
                     reconcileSelectionWithCatalog(prefs, claudeResult.models)
                     mutableModelProbeEntries.value = ClaudeModelProbeService.getEntries(context)
@@ -1060,7 +1076,7 @@ class AntigravityViewModel : ViewModel() {
             refreshActiveClaudeKeyName(context)
             stopCoreService(context)
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val cachedJson = prefs.getString(KEY_CLAUDE_MODELS_JSON, null)
+            val cachedJson = prefs.getString(claudeModelsCacheKeys(context).first, null)
             val cachedModels = if (!cachedJson.isNullOrBlank()) {
                 AgyModelsService.decodeCliModels(cachedJson)
             } else {
@@ -1352,7 +1368,7 @@ class AntigravityViewModel : ViewModel() {
                 }
             } else if (AuthModeStore.isClaudeCore(context)) {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val claudeJson = prefs.getString(KEY_CLAUDE_MODELS_JSON, null)
+                val claudeJson = prefs.getString(claudeModelsCacheKeys(context).first, null)
                 mutableCliModels.value = if (!claudeJson.isNullOrBlank()) {
                     AgyModelsService.decodeCliModels(claudeJson)
                 } else {

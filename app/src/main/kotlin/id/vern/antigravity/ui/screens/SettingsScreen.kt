@@ -4654,6 +4654,11 @@ fun AccountSettingsPage(
                                         val deleted = AuthModeStore.deleteMuseApiKey(context, entry.id)
                                         if (deleted != null) {
                                             MuseModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                            // The same entry plugs into the
+                                            // Claude core; deleting it here
+                                            // removes it there too, so its
+                                            // Claude-core verdicts go too.
+                                            ClaudeModelProbeService.clearVerdictsForKey(context, deleted.key)
                                         }
                                         refreshMuseKeys()
                                         viewModel.onMuseApiKeyChanged(context)
@@ -5065,7 +5070,17 @@ fun AccountSettingsPage(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = stringResource(R.string.auth_mode_key_masked, entry.key.takeLast(4)),
+                                            text = stringResource(
+                                                R.string.claude_key_kind_masked,
+                                                entry.key.takeLast(4),
+                                                stringResource(
+                                                    when (entry.kind) {
+                                                        KeyKind.OPENROUTER_API_KEY -> R.string.claude_key_kind_openrouter
+                                                        KeyKind.MODEL_API_KEY -> R.string.claude_key_kind_muse
+                                                        else -> R.string.claude_key_kind_anthropic
+                                                    }
+                                                )
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -5092,6 +5107,14 @@ fun AccountSettingsPage(
                                         val deleted = AuthModeStore.deleteClaudeApiKey(context, entry.id)
                                         if (deleted != null) {
                                             ClaudeModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                            // A Muse entry is shared with
+                                            // the Muse direct provider:
+                                            // deleting it here removes it
+                                            // there too, so its direct
+                                            // verdicts go with it.
+                                            if (deleted.kind == KeyKind.MODEL_API_KEY) {
+                                                MuseModelProbeService.clearVerdictsForKey(context, deleted.key)
+                                            }
                                         }
                                         refreshClaudeKeys()
                                         viewModel.onClaudeApiKeyChanged(context)
@@ -5108,10 +5131,12 @@ fun AccountSettingsPage(
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
-                        // Kind selector: an Anthropic key, or an
-                        // OpenRouter key (base-URL + model
-                        // overrides at spawn). Only these two kinds
-                        // plug into Claude — a raw Gemini key never
+                        // Kind selector: an Anthropic key, an
+                        // OpenRouter key, or a Muse key (the same
+                        // vault entry the Muse direct provider
+                        // uses; here Muse drives the full Claude
+                        // Code agent). Only these three kinds plug
+                        // into Claude — a raw Gemini key never
                         // does; Gemini models go through OpenRouter.
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(
@@ -5122,7 +5147,7 @@ fun AccountSettingsPage(
                                 text = stringResource(R.string.claude_key_kind_anthropic),
                                 style = MaterialTheme.typography.bodyMedium
                             )
-                            Spacer(modifier = Modifier.width(16.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             RadioButton(
                                 selected = claudeKeyKind == KeyKind.OPENROUTER_API_KEY,
                                 onClick = { claudeKeyKind = KeyKind.OPENROUTER_API_KEY }
@@ -5130,6 +5155,23 @@ fun AccountSettingsPage(
                             Text(
                                 text = stringResource(R.string.claude_key_kind_openrouter),
                                 style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            RadioButton(
+                                selected = claudeKeyKind == KeyKind.MODEL_API_KEY,
+                                onClick = { claudeKeyKind = KeyKind.MODEL_API_KEY }
+                            )
+                            Text(
+                                text = stringResource(R.string.claude_key_kind_muse),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        if (claudeKeyKind == KeyKind.MODEL_API_KEY) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(R.string.claude_key_kind_muse_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(modifier = Modifier.height(10.dp))

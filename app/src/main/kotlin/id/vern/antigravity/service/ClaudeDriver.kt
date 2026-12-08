@@ -58,11 +58,15 @@ sealed interface ClaudeTurnResult {
 //
 // Model selection: an Anthropic key passes the catalog ID as-is
 // (session/set_model on the ACP path, --model on the -p path).
-// An OpenRouter key never passes --model/set_model (the CLI may
-// reject unknown slugs); the model rides in the
+// An OpenRouter or Muse key never passes --model/set_model (the
+// CLI may reject unknown IDs); the model rides in the
 // ANTHROPIC_DEFAULT_*_MODEL env vars instead, per the OpenRouter
-// Claude Code guide. Claude has no effort knob — none is
-// invented here.
+// Claude Code guide and Meta's coding-agent guide. A Muse key
+// also pins ANTHROPIC_MODEL (the main loop) and
+// ENABLE_TOOL_SEARCH=true (Claude Code disables MCP tool search
+// for non-first-party hosts by default), so no path falls back to
+// a Claude model Meta does not serve. Claude has no effort knob
+// — none is invented here.
 //
 // Known limitation: Claude's MCP browser bridge hardcodes its
 // socket under /tmp, which does not exist on Android; that
@@ -174,15 +178,32 @@ object ClaudeDriver {
             "$extraGitPath:/system/bin"
         env["LD_LIBRARY_PATH"] = "${File(prefixDir, "lib").absolutePath}:/system/lib64"
         when (endpoint.kind) {
-            KeyKind.OPENROUTER_API_KEY -> {
-                // OpenRouter Claude Code guide (verified 8 Dec
-                // 2026): base URL without /v1, the key in
+            KeyKind.OPENROUTER_API_KEY, KeyKind.MODEL_API_KEY -> {
+                // Gateway keys (OpenRouter guide and Meta Model API
+                // coding-agent guide, both verified 8 Dec 2026):
+                // base URL without /v1, the key in
                 // ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY
                 // explicitly empty or the CLI falls back to
-                // Anthropic, model via the DEFAULT_* vars.
+                // Anthropic, model via the DEFAULT_* vars so no
+                // alias path reaches a model the gateway does not
+                // serve.
                 env["ANTHROPIC_BASE_URL"] = endpoint.baseUrl
                 env["ANTHROPIC_AUTH_TOKEN"] = endpoint.apiKey
                 env["ANTHROPIC_API_KEY"] = ""
+                if (endpoint.kind == KeyKind.MODEL_API_KEY) {
+                    // Meta's guide also pins the main loop model
+                    // and keeps MCP tool search on for the
+                    // non-first-party host.
+                    env["ENABLE_TOOL_SEARCH"] = "true"
+                    if (!effectiveModel.isNullOrBlank()) {
+                        env["ANTHROPIC_MODEL"] = effectiveModel
+                    } else {
+                        env.remove("ANTHROPIC_MODEL")
+                    }
+                } else {
+                    env.remove("ANTHROPIC_MODEL")
+                    env.remove("ENABLE_TOOL_SEARCH")
+                }
                 if (!effectiveModel.isNullOrBlank()) {
                     env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = effectiveModel
                     env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = effectiveModel
@@ -201,6 +222,8 @@ object ClaudeDriver {
                 } else {
                     env.remove("ANTHROPIC_BASE_URL")
                 }
+                env.remove("ANTHROPIC_MODEL")
+                env.remove("ENABLE_TOOL_SEARCH")
                 env.remove("ANTHROPIC_DEFAULT_OPUS_MODEL")
                 env.remove("ANTHROPIC_DEFAULT_SONNET_MODEL")
                 env.remove("ANTHROPIC_DEFAULT_HAIKU_MODEL")
@@ -680,8 +703,8 @@ object ClaudeDriver {
                 readUntilResponse(nextId++)
             }
 
-            // 4. Model: Anthropic keys only (OpenRouter selects
-            // via env vars). A rejection is a real error — the
+            // 4. Model: Anthropic keys only (OpenRouter and Muse
+            // select via env vars). A rejection is a real error — the
             // same ID would fail on the -p path too — so it fails
             // the turn with the adapter's message instead of
             // silently running the CLI default.
@@ -857,8 +880,9 @@ object ClaudeDriver {
             "--verbose",
             "--dangerously-skip-permissions"
         )
-        // Anthropic keys only: an OpenRouter slug in --model may
-        // be rejected by the CLI; the env vars already select it.
+        // Anthropic keys only: an OpenRouter slug or Muse ID in
+        // --model may be rejected by the CLI; the env vars already
+        // select it.
         if (endpoint.kind == KeyKind.ANTHROPIC_API_KEY && !effectiveModel.isNullOrBlank()) {
             cmdList.add("--model")
             cmdList.add(effectiveModel)

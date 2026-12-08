@@ -30,9 +30,13 @@ import java.security.MessageDigest
 // visible with its limit or overload label; timeout/DNS/network =
 // no server answer, hidden.
 // The probe call itself is HTTP, not a Claude run: an Anthropic
-// key probes POST /v1/messages (max_tokens 1), an OpenRouter key
+// or Muse key probes POST /v1/messages (max_tokens 1; Meta's
+// Messages endpoint is Anthropic-compatible), an OpenRouter key
 // probes POST /v1/chat/completions (max_tokens 1, the universal
-// OpenAI-compatible shape every OpenRouter model speaks).
+// OpenAI-compatible shape every OpenRouter model speaks). The
+// verdict store is this service's own prefs file, separate from
+// the Muse direct provider's, so the same Muse key's verdicts
+// never collide between the two paths.
 object ClaudeModelProbeService {
     private const val TAG = "ClaudeModelProbe"
     private const val PREFS_NAME = "claude_model_probe_prefs"
@@ -165,7 +169,7 @@ object ClaudeModelProbeService {
     // Records a 429 the driver returned at send time: the model is
     // rate-limited, not unusable — UNKNOWN with httpCode 429, so
     // the picker and Usage show it disabled with its recovery time
-    // until the retry delay passes. Anthropic/OpenRouter 429s
+    // until the retry delay passes. Anthropic/OpenRouter/Meta 429s
     // carry no quota limit in the turn output, so no quota details
     // are stored.
     suspend fun recordLiveRateLimit(context: Context, modelId: String, retrySeconds: Long?, errBody: String): ProbeEntry = withContext(Dispatchers.IO) {

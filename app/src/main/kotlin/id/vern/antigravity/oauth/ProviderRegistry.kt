@@ -27,10 +27,17 @@ import android.content.Context
 // https://openrouter.ai/api (no /v1), the OpenRouter key goes in
 // ANTHROPIC_AUTH_TOKEN, ANTHROPIC_API_KEY is set explicitly empty or
 // the CLI falls back to Anthropic, and the model comes from
-// ANTHROPIC_DEFAULT_OPUS/SONNET/HAIKU_MODEL. baseUrl carries the
-// endpoint override; keyEnvVar names the env var the ring's key value
-// is written to at spawn, so an OpenRouter key becomes a provider
-// entry under the Claude core without a new storage shape.
+// ANTHROPIC_DEFAULT_OPUS/SONNET/HAIKU_MODEL. The same shape plugs a
+// Muse key into the Claude core (Meta Model API docs, verified
+// 8 Dec 2026): ANTHROPIC_BASE_URL is https://api.meta.ai (the CLI
+// appends /v1/messages), the MODEL_API_KEY goes in
+// ANTHROPIC_AUTH_TOKEN as a bearer token, and ANTHROPIC_MODEL plus
+// the DEFAULT_* vars pin every alias to a Muse model, so Muse
+// drives the full Claude Code agent instead of chat only. baseUrl
+// carries the endpoint override; keyEnvVar names the env var the
+// ring's key value is written to at spawn, so an OpenRouter or
+// Muse key becomes a provider entry under the Claude core without
+// a new storage shape.
 data class ProviderInfo(
     val id: String,
     val core: String,
@@ -58,6 +65,10 @@ enum class KeyKind {
 // OpenRouter key with a google/gemini-... model override. An
 // OpenRouter key plugs into Claude Code and into Codex as a custom
 // provider, since OpenRouter speaks the OpenAI-compatible protocol.
+// A Muse key plugs into the Muse direct provider (chat only) and
+// into the Claude core, where Meta's Anthropic-compatible Messages
+// endpoint lets Muse drive the full agent with terminal and file
+// tools — the same stored key, never re-entered.
 // One feature surface a core can actually back. The UI reads
 // this set instead of scattered core-id checks: a core only
 // shows or enables what it supports (Phase 5, Vern 8 Dec 2026:
@@ -119,10 +130,10 @@ object ProviderRegistry {
     // installer resolves. The auth key env var depends on the
     // active key kind: ANTHROPIC_API_KEY for an Anthropic key,
     // ANTHROPIC_AUTH_TOKEN (plus ANTHROPIC_API_KEY explicitly
-    // empty) for an OpenRouter key. keyEnvVar therefore stays
-    // null here — ClaudeApiService.resolveEndpoint picks it per
-    // key, and baseUrl is the Anthropic default an OpenRouter
-    // key overrides per entry.
+    // empty) for an OpenRouter or Muse key. keyEnvVar therefore
+    // stays null here — ClaudeApiService.resolveEndpoint picks it
+    // per key, and baseUrl is the Anthropic default an OpenRouter
+    // or Muse key overrides per entry.
     val CLAUDE = ProviderInfo(id = "claude", core = CORE_CLAUDE, authMode = AuthMode.CLAUDE, baseUrl = "https://api.anthropic.com")
 
     val providers: List<ProviderInfo> = listOf(ANTIGRAVITY, GEMINI, MUSE, CODEX, CLAUDE)
@@ -159,7 +170,7 @@ object ProviderRegistry {
                 CoreCapability.AGY_AGENT_ACTIVITY
             )
         ),
-        CoreInfo(CORE_CLAUDE, listOf(KeyKind.ANTHROPIC_API_KEY, KeyKind.OPENROUTER_API_KEY), fileCoreCapabilities),
+        CoreInfo(CORE_CLAUDE, listOf(KeyKind.ANTHROPIC_API_KEY, KeyKind.OPENROUTER_API_KEY, KeyKind.MODEL_API_KEY), fileCoreCapabilities),
         CoreInfo(CORE_CODEX, listOf(KeyKind.OPENAI_API_KEY, KeyKind.OPENROUTER_API_KEY), fileCoreCapabilities),
         CoreInfo(CORE_MUSE, listOf(KeyKind.MODEL_API_KEY))
     )
